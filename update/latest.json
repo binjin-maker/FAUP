@@ -1,6 +1,6 @@
 {
-  "version": "1.67.69",
-  "url": "https://raw.githubusercontent.com/binjin-maker/FAUP/a090f4cadd92e245eb8cc30c872a427ce08ac93e/update/FrutigerAstro.exe",
-  "sha256": "35623e0032c4dbeff256a816e71a5c54c6fb2b3bd03f13361f1222ec558925ae",
-  "notes": "1.67.69\n- added a hotkey for wizadry magic type\n\n1.67.68\n- hi\n\n1.67.67\n- hi\n\n1.14.20\n- autoclicker\n\n1.14.19\n- 212cc Aceup AE170B 7HP 4 stroke Gasoline engine runs btw, i ran it today and its fucking loud (90DB)\n\n1.14.15\n- servers work b/c my code was shit :)\n\n1.14.14\n- Added a bunch of useful features, Astro Night and look!! version 1414!!!!!!!!!!!!!!!\n\n1.14.13\n- Split instruct into 2 tabs, made room for more improvements and added type delays.\n\n1.14.12\n- Upgrades for Astro's server communication. Speeds up server communication.\n\n1.14.11\n- fixed all my shitty broken code"
+  "version": "2.0.0",
+  "url": "https://raw.githubusercontent.com/binjin-maker/FAUP/b9f6cfb33f4108e9d063a1d7886468c74e1c5b6d/update/FrutigerAstro.exe",
+  "sha256": "d11d9214fe49ce5077440ada8072d9c5947d38bde1bfe745aea9cdbb24059091",
+  "notes": "2.0.0\n- fresh start and mostly baked for public\n\n1.67.69\n- added a hotkey for wizadry magic type\n\n1.67.68\n- hi\n\n1.67.67\n- hi\n\n1.14.20\n- autoclicker\n\n1.14.19\n- 212cc Aceup AE170B 7HP 4 stroke Gasoline engine runs btw, i ran it today and its fucking loud (90DB)\n\n1.14.15\n- servers work b/c my code was shit :)\n\n1.14.14\n- Added a bunch of useful features, Astro Night and look!! version 1414!!!!!!!!!!!!!!!\n\n1.14.13\n- Split instruct into 2 tabs, made room for more improvements and added type delays.\n\n1.14.12\n- Upgrades for Astro's server communication. Speeds up server communication."
 }
