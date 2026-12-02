@@ -553,11 +553,12 @@ static UINT hkMods(WORD v) {
     return MOD_NOREPEAT | ((m & HOTKEYF_CONTROL) ? MOD_CONTROL : 0) |
            ((m & HOTKEYF_SHIFT) ? MOD_SHIFT : 0) | ((m & HOTKEYF_ALT) ? MOD_ALT : 0);
 }
-static void unregisterAll(void) { for (int i = 0; i < HK_N; i++) UnregisterHotKey(hMain, i + 1); UnregisterHotKey(hMain, HK_N + 1); UnregisterHotKey(hMain, HK_N + 2); }
+static void unregisterAll(void) { for (int i = 0; i < HK_N; i++) UnregisterHotKey(hMain, i + 1); UnregisterHotKey(hMain, HK_N + 1); UnregisterHotKey(hMain, HK_N + 2); UnregisterHotKey(hMain, HK_N + 3); }
 static void registerAll(void) {
     for (int i = 0; i < HK_N; i++) if (hkVal[i]) RegisterHotKey(hMain, i + 1, hkMods(hkVal[i]), LOBYTE(hkVal[i]));
     RegisterHotKey(hMain, HK_N + 1, MOD_NOREPEAT, VK_F7);   /* fixed Pause/Resume */
     RegisterHotKey(hMain, HK_N + 2, MOD_NOREPEAT, VK_F6);   /* fixed auto-clicker toggle */
+    RegisterHotKey(hMain, HK_N + 3, MOD_NOREPEAT, VK_F12);  /* fixed Magic type toggle */
 }
 
 static void applyHotkeys(int fromControls) {
@@ -580,6 +581,7 @@ static void applyHotkeys(int fromControls) {
     }
     UnregisterHotKey(hMain, HK_N + 1); RegisterHotKey(hMain, HK_N + 1, MOD_NOREPEAT, VK_F7);   /* fixed Pause/Resume */
     UnregisterHotKey(hMain, HK_N + 2); RegisterHotKey(hMain, HK_N + 2, MOD_NOREPEAT, VK_F6);   /* fixed auto-clicker toggle */
+    UnregisterHotKey(hMain, HK_N + 3); RegisterHotKey(hMain, HK_N + 3, MOD_NOREPEAT, VK_F12);  /* fixed Magic type toggle */
     if (bad[0]) status(L"Couldn't register %s— another app is using it. Pick a different combo.", bad);
     else if (fromControls) status(L"Hotkeys applied and saved.");
 }
@@ -720,8 +722,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "1.67.68"
-#define APP_VERSION_W L"1.67.68"
+#define APP_VERSION   "1.67.69"
+#define APP_VERSION_W L"1.67.69"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
@@ -2891,7 +2893,7 @@ static wchar_t *magicText; static int magicIdx, magicLen;
 
 static void setMagicLabel(void) {
     HWND b = GetDlgItem(hMain, ID_MAGIC);
-    SetWindowTextW(b, magicOn ? L"Magic ON" : L"Magic");
+    SetWindowTextW(b, magicOn ? L"Magic ON" : L"Magic (F12)");
     InvalidateRect(b, NULL, FALSE);
 }
 
@@ -3055,7 +3057,7 @@ static void buildUI(void) {
     BTN(L"File", 290, 314, 48, 30, ID_LOADTXT);
 
     buildPage = PG_INSTR;
-    BTN(L"Magic", 342, 314, 78, 30, ID_MAGIC);
+    BTN(L"Magic (F12)", 342, 314, 78, 30, ID_MAGIC);
     SendMessageW(te, EM_SETEVENTMASK, 0, ENM_CHANGE);
 
     /* Clicker: the auto-clicker */
@@ -3477,6 +3479,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if ((int)wp == HK_N + 2) { if (clicking) clickStopSync(); else startClick(); return 0; }
+        if ((int)wp == HK_N + 3) { if (magicOn) magicStop(0); else magicStart(); return 0; }
         switch ((int)wp - 1) {
         case HK_REC: recording ? stopRec() : startRec(); break;
         case HK_PLAY:
