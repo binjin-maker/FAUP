@@ -69,10 +69,14 @@ static DWORD WINAPI DiscoThread(LPVOID a) {
 
 typedef struct { char id[40], app[20], ver[20], nick[64]; long long first, last; int used, gone, working; unsigned char hist[48]; int hn; } Inst;
 typedef struct { int id; char target[40], text[300]; long long created; int used; } Ann;
+typedef struct { char key[24]; int spent; char byid[40]; long long when; } Key;   /* one-time activation key */
 
+#define MAXK 8192
 static Inst g_inst[MAXI]; static int g_ni;
 static Ann g_ann[MAXA]; static int g_na, g_seq;
+static Key g_key[MAXK]; static int g_nk;
 static char g_dism[MAXD][96]; static int g_nd;        /* "installid|annid" */
+static unsigned long long g_rng = 0x9e3779b97f4a7c15ULL;
 static CRITICAL_SECTION g_lock;
 static char g_dat[MAX_PATH];
 static HWND g_win;
@@ -143,6 +147,8 @@ static void save_locked(void) {
     for (int i = 0; i < g_na; i++) if (g_ann[i].used)
         fprintf(f, "A|%d|%s|%lld|%s\n", g_ann[i].id, g_ann[i].target, g_ann[i].created, g_ann[i].text);
     for (int i = 0; i < g_nd; i++) fprintf(f, "D|%s\n", g_dism[i]);
+    for (int i = 0; i < g_nk; i++)
+        fprintf(f, "K|%s|%d|%s|%lld\n", g_key[i].key, g_key[i].spent, g_key[i].byid, g_key[i].when);
     fclose(f);
 }
 static void load(void) {
@@ -170,9 +176,49 @@ static void load(void) {
             }
         } else if (ln[0] == 'D' && g_nd < MAXD) {
             strncpy(g_dism[g_nd++], ln + 2, 95);
+        } else if (ln[0] == 'K' && g_nk < MAXK) {
+            Key *k = &g_key[g_nk];
+            char *t = ln + 2, *f1 = nexttok(&t, (char)0x7c), *f2 = nexttok(&t, (char)0x7c),
+                 *f3 = nexttok(&t, (char)0x7c), *f4 = nexttok(&t, (char)0x7c);
+            if (f1 && f2) {
+                memset(k, 0, sizeof *k); strncpy(k->key, f1, 23); k->spent = atoi(f2);
+                strncpy(k->byid, f3 ? f3 : "", 39); k->when = f4 ? atoll(f4) : 0;
+                g_nk++;
+            }
         }
     }
     fclose(f);
+}
+
+/* ---------- one-time keys ---------- */
+static unsigned long long nrand(void) {
+    g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return g_rng;
+}
+static void gen_key(char *out) {   /* out >= 20 bytes -> XXXX-XXXX-XXXX-XXXX */
+    static const char A[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   /* 32 chars, no 0 O 1 I */
+    LARGE_INTEGER q; QueryPerformanceCounter(&q); g_rng ^= (unsigned long long)q.QuadPart;
+    int o = 0;
+    for (int g = 0; g < 4; g++) {
+        for (int i = 0; i < 4; i++) out[o++] = A[nrand() & 31];
+        if (g < 3) out[o++] = '-';
+    }
+    out[o] = 0;
+}
+static Key *find_key(const char *k) {
+    for (int i = 0; i < g_nk; i++) if (!strcmp(g_key[i].key, k)) return &g_key[i];
+    return NULL;
+}
+static int keys_unused(void) { int n = 0; for (int i = 0; i < g_nk; i++) if (!g_key[i].spent) n++; return n; }
+static int gen_batch(int count, char *out, int outsz) {   /* under g_lock; out gets newline-separated keys */
+    int made = 0, o = 0;
+    for (int n = 0; n < count && g_nk < MAXK; n++) {
+        char k[24]; do { gen_key(k); } while (find_key(k));
+        Key *slot = &g_key[g_nk++]; memset(slot, 0, sizeof *slot); strncpy(slot->key, k, 23);
+        int w = snprintf(out + o, outsz - o, "%s\n", k); if (w > 0 && o + w < outsz) o += w;
+        made++;
+    }
+    if (made) save_locked();
+    return made;
 }
 
 /* ---------- model ops (call under lock) ---------- */
@@ -354,6 +400,19 @@ static void handle(SOCKET c) {
         if (id[0] && an[0] && g_nd < MAXD && !dismissed(id, atoi(an))) { snprintf(g_dism[g_nd++], 96, "%s|%d", id, atoi(an)); save_locked(); }
         LeaveCriticalSection(&g_lock); http_send(c, "200 OK", "text/plain", "ok", 2); return;
     }
+    if (!strcmp(path, "/activate")) {
+        char key[24], id[40]; qget(q, "key", key, sizeof key); qget(q, "id", id, sizeof id);
+        const char *resp = "BAD";                       /* unknown key */
+        if (key[0]) {
+            Key *k = find_key(key);
+            if (k) {
+                if (k->spent) resp = "USED";            /* already redeemed - dead forever */
+                else { k->spent = 1; strncpy(k->byid, id, 39); k->byid[39] = 0; k->when = now_s(); save_locked(); resp = "OK"; }
+            }
+        }
+        LeaveCriticalSection(&g_lock);
+        http_send(c, "200 OK", "text/plain", resp, strlen(resp)); return;
+    }
     if (!strcmp(path, "/nick")) {
         char id[40], nm[64]; qget(q, "id", id, sizeof id); qget(q, "name", nm, sizeof nm);
         strip_nl(nm); Inst *it = find_inst(id); if (it) { strncpy(it->nick, nm, 63); it->nick[63] = 0; save_locked(); }
@@ -396,9 +455,10 @@ static DWORD WINAPI ServerThread(LPVOID arg) {
 #define IDC_RCMSG 107
 #define IDC_RCETA 108
 #define IDC_RCCOPY 109
+#define IDC_GENKEYS 110
 
 static HFONT g_ui, g_hdr, g_small;
-static HWND g_list, g_nick, g_annedit, g_target, g_rcver, g_rcmsg, g_rceta, g_sent;
+static HWND g_list, g_nick, g_annedit, g_target, g_rcver, g_rcmsg, g_rceta, g_sent, g_keys;
 static int g_sel = -1;   /* instance index of the selected copy, kept even when the list loses focus */
 
 static HWND mkctl(HWND h, HINSTANCE hi, const wchar_t *cls, const wchar_t *txt, DWORD st, DWORD ex, int x, int y, int w, int hh, int id) {
@@ -497,6 +557,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         mkctl(h, hi, L"STATIC", L"ETA:", SS_LEFT, 0, 482, 440, 30, 18, 0);
         g_rceta = mkctl(h, hi, L"EDIT", L"", 0, WS_EX_CLIENTEDGE, 514, 438, 90, 24, IDC_RCETA);
         mkctl(h, hi, L"BUTTON", L"Copy command", BS_PUSHBUTTON | WS_TABSTOP, 0, 14, 470, 150, 26, IDC_RCCOPY);
+        mkctl(h, hi, L"STATIC", L"One-time activation keys (dead after first use):", SS_LEFT, 0, 14, 506, 440, 18, 0);
+        mkctl(h, hi, L"BUTTON", L"Generate 10 keys", BS_PUSHBUTTON | WS_TABSTOP, 0, 14, 526, 150, 26, IDC_GENKEYS);
+        { wchar_t kc[48]; swprintf(kc, 48, L"%d keys unused", keys_unused());
+          g_keys = mkctl(h, hi, L"STATIC", kc, SS_LEFT, 0, 176, 532, 200, 18, 0); }
         SetTimer(h, 1, 2000, NULL);
         refreshUI(h);
     } return 0;
@@ -558,6 +622,22 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             char na[96]; WideCharToMultiByte(CP_UTF8, 0, nk, -1, na, 96, 0, 0);
             EnterCriticalSection(&g_lock); if (idx >= 0 && idx < g_ni && g_inst[idx].used) { strncpy(g_inst[idx].nick, na, 63); g_inst[idx].nick[63] = 0; save_locked(); }
             LeaveCriticalSection(&g_lock); refreshUI(h);
+            return 0;
+        }
+        if (LOWORD(wp) == IDC_GENKEYS) {
+            char buf[6000];
+            EnterCriticalSection(&g_lock);
+            int made = gen_batch(10, buf, sizeof buf), unused = keys_unused();
+            LeaveCriticalSection(&g_lock);
+            if (made) {
+                char kp[MAX_PATH]; strncpy(kp, g_dat, sizeof kp - 1); kp[sizeof kp - 1] = 0;
+                char *sl = strrchr(kp, '\\'); if (!sl) sl = strrchr(kp, '/');
+                if (sl) strcpy(sl + 1, "keys.txt"); else strcpy(kp, "keys.txt");
+                FILE *kf = fopen(kp, "a"); if (kf) { fputs(buf, kf); fclose(kf); }
+            }
+            wchar_t kc[48]; swprintf(kc, 48, L"%d keys unused", unused); SetWindowTextW(g_keys, kc);
+            wchar_t w[6000]; MultiByteToWideChar(CP_UTF8, 0, buf, -1, w, 6000);
+            MessageBoxW(h, w[0] ? w : L"Key pool is full.", L"New keys - also appended to keys.txt", MB_OK);
             return 0;
         }
         if (LOWORD(wp) == IDC_SEND) {
@@ -624,6 +704,9 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     char *sl = strrchr(g_dat, '\\'); if (sl) sl[1] = 0; strcat(g_dat, "frutiger_servers.dat");
     InitializeCriticalSection(&g_lock);
     load();
+    { LARGE_INTEGER sq; QueryPerformanceCounter(&sq);
+      g_rng ^= ((unsigned long long)GetTickCount64() << 21) ^ (unsigned long long)sq.QuadPart ^ ((unsigned long long)GetCurrentProcessId() << 3);
+      if (!g_rng) g_rng = 0x2545F4914F6CDD1DULL; }
     INITCOMMONCONTROLSEX ic = { sizeof ic, ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES }; InitCommonControlsEx(&ic);
 
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
@@ -642,7 +725,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     WNDCLASSW wc = {0}; wc.lpfnWndProc = WndProc; wc.hInstance = hi; wc.lpszClassName = L"FrutigerServers";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1)); wc.hbrBackground = NULL;
     RegisterClassW(&wc);
-    RECT wr = {0, 0, 732, 512}; AdjustWindowRect(&wr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+    RECT wr = {0, 0, 732, 570}; AdjustWindowRect(&wr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
     g_win = CreateWindowExW(0, L"FrutigerServers", L"Frutiger Servers",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top, NULL, NULL, hi, NULL);
     ShowWindow(g_win, show ? show : SW_SHOWNORMAL);

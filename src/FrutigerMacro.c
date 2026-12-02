@@ -722,8 +722,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.0"
-#define APP_VERSION_W L"2.0.0"
+#define APP_VERSION   "2.0.1"
+#define APP_VERSION_W L"2.0.1"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
@@ -1889,7 +1889,8 @@ static wchar_t installId[24], teleUrl[300];
 static void beat(const wchar_t *ev);
 static HWND hAct, hActEdit;
 static Canvas actBg;
-static int actResult, actTries;
+static int actResult, actTries, actNet;
+static int activateKey(const wchar_t *entry);   /* server-validated one-time key; 1 ok, 0 denied, -1 unreachable */
 
 static void selfDestruct(void) {
     /* removes ONLY this exe (and its own temp helper), nothing else */
@@ -1935,8 +1936,12 @@ static LRESULT CALLBACK ActProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
         BitBlt(dc, 0, 0, actBg.w, actBg.h, actBg.dc, 0, 0, SRCCOPY);
-        if (actTries < 3) {
-            wchar_t t[64]; swprintf(t, 64, L"Incorrect code — %d attempt%s left", actTries, actTries == 1 ? L"" : L"s");
+        if (actNet) {
+            SetBkMode(dc, TRANSPARENT); SelectObject(dc, hFont); SetTextColor(dc, RGB(196, 120, 0));
+            RECT r = { S(20), S(164), actBg.w - S(20), S(196) };
+            DrawTextW(dc, L"Can't reach the activation server — check your connection and try again.", -1, &r, DT_CENTER | DT_WORDBREAK);
+        } else if (actTries < 3) {
+            wchar_t t[64]; swprintf(t, 64, L"Incorrect key — %d attempt%s left", actTries, actTries == 1 ? L"" : L"s");
             SetBkMode(dc, TRANSPARENT); SelectObject(dc, hFont); SetTextColor(dc, RGB(200, 40, 30));
             RECT r = { 0, S(170), actBg.w, S(190) }; DrawTextW(dc, t, -1, &r, DT_CENTER | DT_SINGLELINE);
         }
@@ -1948,14 +1953,19 @@ static LRESULT CALLBACK ActProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (LOWORD(wp) == 1) {
             wchar_t e[64]; GetWindowTextW(hActEdit, e, 64);
-            if (codeOk(e)) {
-                makeInstallId();
+            int res = codeOk(e) ? 1 : activateKey(e);   /* owner master code works offline; keys go to the server */
+            if (res == 1) {
+                if (!installId[0]) makeInstallId();
                 WritePrivateProfileStringW(L"Activation", L"Id", installId, iniPath);
+                WritePrivateProfileStringW(L"Activation", L"Key", e, iniPath);
                 WritePrivateProfileStringW(L"Activation", L"Done", L"1", iniPath);
                 beat(L"activate");
                 actResult = 1; DestroyWindow(h);
+            } else if (res == -1) {
+                actNet = 1; SetWindowTextW(hActEdit, L"");
+                InvalidateRect(h, NULL, FALSE); SetFocus(hActEdit);
             } else {
-                actTries--;
+                actNet = 0; actTries--;
                 SetWindowTextW(hActEdit, L"");
                 if (actTries <= 0) { selfDestruct(); actResult = -1; DestroyWindow(h); }
                 else { InvalidateRect(h, NULL, FALSE); SetFocus(hActEdit); }
@@ -1975,8 +1985,8 @@ static int runActivation(HINSTANCE hi) {
     glassPanel(&actBg, 10, 10, 360, 230);
     HDC dc = actBg.dc; SetBkMode(dc, TRANSPARENT);
     textAt(dc, hHead, APP_NAME_W, 0, 28, 380, 30, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
-    textAt(dc, hFont, L"Enter your access code to activate.", 0, 66, 380, 20, NAVY, DT_CENTER | DT_SINGLELINE);
-    textAt(dc, hSmall, L"Three wrong codes removes this copy. It only ever reports its version — never your files or anything you type.",
+    textAt(dc, hFont, L"Enter your activation key.", 0, 66, 380, 20, NAVY, DT_CENTER | DT_SINGLELINE);
+    textAt(dc, hSmall, L"Each key works once. Three wrong keys removes this copy. It only ever reports its version — never your files or anything you type.",
            30, 192, 320, 44, HINT, DT_CENTER | DT_WORDBREAK);
     WNDCLASSW ac = {0};
     ac.lpfnWndProc = ActProc; ac.hInstance = hi; ac.lpszClassName = L"DoogActivate";
@@ -2042,6 +2052,39 @@ static void resolveServerUrl(wchar_t *out, int n) {
         gDiscoAt = GetTickCount();
     }
     wcsncpy(out, gDiscoUrl, n); out[n - 1] = 0;
+}
+
+/* Redeem a one-time key against the server. 1 = accepted, 0 = denied (used/bad), -1 = couldn't reach server. */
+static int activateKey(const wchar_t *entry) {
+    if (!installId[0]) makeInstallId();
+    wchar_t base[300]; resolveServerUrl(base, 300);
+    if (!base[0]) return -1;
+    wchar_t url[400]; wcsncpy(url, base, 400); url[399] = 0;
+    wchar_t *qm = wcschr(url, L'?'); if (qm) *qm = 0;              /* drop /beat's query if any */
+    wchar_t *sl = wcsrchr(url, L'/');
+    if (sl && sl > url + 7) wcscpy(sl, L"/activate"); else wcscat(url, L"/activate");
+    wchar_t key[48]; int ki = 0;                                  /* trim spaces, uppercase */
+    for (const wchar_t *p = entry; *p && ki < 46; p++) if (*p != L' ') key[ki++] = towupper(*p);
+    key[ki] = 0;
+    wchar_t full[520]; swprintf(full, 520, L"%s?key=%s&id=%s", url, key, installId);
+    HINTERNET in = InternetOpenW(L"FrutigerAstro/" APP_VERSION_W, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!in) return -1;
+    DWORD tmo = 6000;   /* fail fast instead of freezing the dialog on a bad network */
+    InternetSetOptionW(in, INTERNET_OPTION_CONNECT_TIMEOUT, &tmo, sizeof tmo);
+    InternetSetOptionW(in, INTERNET_OPTION_RECEIVE_TIMEOUT, &tmo, sizeof tmo);
+    InternetSetOptionW(in, INTERNET_OPTION_SEND_TIMEOUT, &tmo, sizeof tmo);
+    int res = -1;
+    HINTERNET h = InternetOpenUrlW(in, full, NULL, 0, INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_RELOAD, 0);
+    if (h) {
+        char body[64]; DWORD len = 0, got;
+        while (len < sizeof body - 1 && InternetReadFile(h, body + len, (DWORD)(sizeof body - 1 - len), &got) && got) len += got;
+        body[len] = 0;
+        if (len >= 2 && !strncmp(body, "OK", 2)) res = 1;
+        else if (len > 0) res = 0;        /* USED / BAD */
+        InternetCloseHandle(h);
+    }
+    InternetCloseHandle(in);
+    return res;
 }
 
 static DWORD WINAPI BeatThread(LPVOID arg) {
