@@ -353,6 +353,17 @@ static int lagLength(void) {
     return 9 + (int)(rnd() * 8);
 }
 
+/* Run the caret n steps with a pace that varies every time: a random top speed for
+   this run, ramping down from a deliberate first press like a held/spammed key. */
+static void caretRun(int vk, int n) {
+    double iv = rrange(52, 115), floor = rrange(13, 36);
+    for (int k = 0; k < n && !stopFlag; k++) {
+        sendVk(vk, 0); sendVk(vk, 1);
+        waitMs(iv * (0.78 + 0.44 * rnd()));
+        iv *= 0.82; if (iv < floor) iv = floor;
+    }
+}
+
 static void humanType(TypeJob *j) {
     HState s = { 60000.0 / (j->wpm * 5.0), 1.0, j->burstP / 100.0, j->pauseP / 100.0, 0 };
     double base0 = s.base;
@@ -396,14 +407,14 @@ static void humanType(TypeJob *j) {
             if (crossed && sent > 0) {
                 /* spotted it a word or more back: run the caret over to it, fix in place, run back */
                 extra = 0; j->stopExtra = 0;
-                for (int k = 0; k < sent && !stopFlag; k++) { sendVk(VK_LEFT, 0); sendVk(VK_LEFT, 1); waitMs(rrange(20, 52)); }
+                caretRun(VK_LEFT, sent);                      /* travel over to the slip (pace varies each run) */
                 if (stopFlag) break;
                 waitMs(rrange(60, 150));
                 sendChar(8);                                 /* delete the wrong letter (left of caret) */
                 waitMs(rrange(70, 150));
                 HLJ(j, i); sendChar(c);                      /* type the right one where it belongs */
                 waitMs(rrange(60, 150));
-                for (int k = 0; k < sent && !stopFlag; k++) { sendVk(VK_RIGHT, 0); sendVk(VK_RIGHT, 1); waitMs(rrange(18, 48)); }
+                caretRun(VK_RIGHT, sent);                     /* and back to where we were */
                 if (stopFlag) break;
                 if (!waitMs(rrange(120, 300))) break;
                 safeUntil = i + sent + 1; j->stopAt = i + sent + 1;
@@ -762,8 +773,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.2"
-#define APP_VERSION_W L"2.0.2"
+#define APP_VERSION   "2.0.3"
+#define APP_VERSION_W L"2.0.3"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
