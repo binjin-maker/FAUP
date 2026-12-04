@@ -39,7 +39,7 @@ typedef struct { DWORD delay; int type, a, b, c; wchar_t *text; } Ev;
 
 enum { ID_REC = 101, ID_STOP, ID_PLAY, ID_SAVE, ID_LOAD, ID_CLEAR, ID_REPEAT, ID_SPEED, ID_MOVES,
        ID_TEXT = 201, ID_FIXWPM, ID_FIXMS, ID_HUMAN, ID_WPM, ID_MS, ID_DELAY, ID_TYPOS, ID_TYPE, ID_TSTOP,
-       ID_TYPOP, ID_BURSTP, ID_PAUSEP, ID_CHUNK, ID_CHUNKMAX, ID_BRKMIN, ID_BRKMAX, ID_GO, ID_LOADTXT, ID_DIFFFIX, ID_NAVMS, ID_DEDITS,
+       ID_TYPOP, ID_BURSTP, ID_PAUSEP, ID_MISSP, ID_TYPOSEV, ID_CHUNK, ID_CHUNKMAX, ID_BRKMIN, ID_BRKMAX, ID_GO, ID_LOADTXT, ID_DIFFFIX, ID_NAVMS, ID_DEDITS,
        ID_LIST = 601, ID_EDELAY, ID_EEVENT, ID_EARGS, ID_EUPD, ID_EINS, ID_EDEL, ID_EUP, ID_EDOWN,
        ID_ESCALE, ID_ESCALEGO, ID_ESTRIP, ID_ESAVE, ID_PRESET, ID_PSAVE, ID_PDEL,
        ID_UACTION = 701, ID_KBLOCK, ID_MAGIC, ID_UNOTES,
@@ -50,6 +50,8 @@ enum { ID_REC = 101, ID_STOP, ID_PLAY, ID_SAVE, ID_LOAD, ID_CLEAR, ID_REPEAT, ID
 #define DEF_TYPO  2.5
 #define DEF_BURST 50.0
 #define DEF_PAUSE 12.0
+#define DEF_MISS  8.0
+#define DEF_SEV   40.0
 
 enum { HK_REC, HK_PLAY, HK_TYPE, HK_STOP, HK_CLIP, HK_N };
 static const wchar_t *HKKEY[HK_N] = { L"Record", L"Play", L"AutoType", L"StopAll", L"TypeClipboard" };
@@ -281,8 +283,8 @@ static DWORD WINAPI PlayThread(LPVOID unused) {
 /* ---------- Instruct / Humanizer ---------- */
 
 typedef struct {
-    wchar_t *text; int mode, wpm, ms, delay, typos;
-    double typoP, burstP, pauseP;
+    wchar_t *text; int mode, wpm, ms, delay, typos, typoSev;
+    double typoP, burstP, pauseP, missRate;
     int docsSafe, start, pending, stopAt, stopExtra, clip;
     int autoGo, chunkMin, chunkMax, chunk; double brkMin, brkMax;
 } TypeJob;
@@ -311,7 +313,7 @@ static wchar_t neighbor(wchar_t ch) {
 
 static int needsShift(wchar_t c) { return iswupper(c) || (c && wcschr(L"~!@#$%^&*()_+{}|:\"<>?", c)); }
 
-typedef struct { double base, mul, burstP, pauseP; int burst; } HState;
+typedef struct { double base, mul, burstP, pauseP, owe; int burst; } HState;
 
 static double hDelay(HState *s, wchar_t c, wchar_t prev) {
     if (s->burst <= 0) {
@@ -322,7 +324,15 @@ static double hDelay(HState *s, wchar_t c, wchar_t prev) {
     double d = s->base * s->mul * (1 + 0.3 * gauss());
     if (c == prev) d *= 0.7;
     if (needsShift(c)) d += s->base * 0.4;
-    return d < 18 ? 18 : d;
+    if (d < 18) d = 18;
+    /* keep the dips and peaks, but bleed the running drift back so the keystroke
+       rate converges on the target WPM instead of running fast forever */
+    double dd = d - s->owe * 0.25;
+    if (dd < 12) dd = 12;
+    s->owe += dd - s->base;
+    if (s->owe >  s->base * 8) s->owe =  s->base * 8;
+    if (s->owe < -s->base * 8) s->owe = -s->base * 8;
+    return dd;
 }
 
 static double hPause(HState *s, wchar_t c) {
@@ -359,20 +369,50 @@ static void humanType(TypeJob *j) {
 
         wchar_t wrong = (i > safeUntil && iswalpha(c) && rnd() < typoP) ? neighbor(c) : 0;
         if (wrong) {
+            double sev = j->typoSev / 100.0; if (sev < 0) sev = 0; if (sev > 1) sev = 1;
             HLJ(j, i);
             sendChar(wrong); extra = 1; j->stopExtra = extra;
-            int want = lagLength(), sent = 0;
+
+            if (rnd() < j->missRate) {                       /* miss it — the wrong letter just stays in */
+                extra = 0; j->stopExtra = 0; j->stopAt = i + 1; safeUntil = i + 1;
+                double pm = hPause(&s, c); if (pm > 0 && !waitMs(pm)) break;
+                continue;                                    /* don't type c; the slip stands in for it */
+            }
+
+            int want = (int)(lagLength() * (0.35 + 1.8 * sev) + 0.5), sent = 0, crossed = 0;
             wchar_t pc = wrong;
             for (int k = i + 1; k < len && sent < want && !stopFlag; k++) {
                 wchar_t nc = j->text[k];
                 if (nc == L'\r') continue;
                 if (nc == L'\n') break;
                 if (j->docsSafe && !(iswalnum(nc) || nc == L'\'' || nc == 0x2019)) break;
+                if (nc == L' ') crossed = 1;
                 if (!waitMs(hDelay(&s, nc, pc))) break;
                 HLJ(j, k); sendChar(nc); sent++; pc = nc; extra++; j->stopExtra = extra;
             }
             if (stopFlag) break;
-            if (!waitMs(rrange(220, 650) + sent * 25)) break;
+            if (!waitMs(rrange(200, 500) + 500 * sev + sent * 25)) break;   /* worse typo = longer to spot */
+
+            if (crossed && sent > 0) {
+                /* spotted it a word or more back: run the caret over to it, fix in place, run back */
+                extra = 0; j->stopExtra = 0;
+                for (int k = 0; k < sent && !stopFlag; k++) { sendVk(VK_LEFT, 0); sendVk(VK_LEFT, 1); waitMs(rrange(20, 52)); }
+                if (stopFlag) break;
+                waitMs(rrange(60, 150));
+                sendChar(8);                                 /* delete the wrong letter (left of caret) */
+                waitMs(rrange(70, 150));
+                HLJ(j, i); sendChar(c);                      /* type the right one where it belongs */
+                waitMs(rrange(60, 150));
+                for (int k = 0; k < sent && !stopFlag; k++) { sendVk(VK_RIGHT, 0); sendVk(VK_RIGHT, 1); waitMs(rrange(18, 48)); }
+                if (stopFlag) break;
+                if (!waitMs(rrange(120, 300))) break;
+                safeUntil = i + sent + 1; j->stopAt = i + sent + 1;
+                i += sent;                                   /* those letters are already correct — skip them */
+                double pr = hPause(&s, c); if (pr > 0 && !waitMs(pr)) break;
+                continue;
+            }
+
+            /* caught within a word: backspace it all out and retype from the slip */
             for (int k = 0; k <= sent && !stopFlag; k++) {
                 HLJ(j, i + sent - k);
                 sendChar(8); extra--; j->stopExtra = extra;
@@ -722,8 +762,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.1"
-#define APP_VERSION_W L"2.0.1"
+#define APP_VERSION   "2.0.2"
+#define APP_VERSION_W L"2.0.2"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
@@ -1080,6 +1120,7 @@ static const Lbl LBLS[] = {
     { L"WPM:", PG_INSTR, 20, 251, 40 }, { L"ms/char:", PG_INSTR, 112, 251, 60 }, { L"Start delay (s):", PG_INSTR, 226, 251, 102 },
     { L"Nav:", PG_INSTR, 112, 286, 30 }, { L"Edits/brk:", PG_INSTR, 176, 286, 56 },
     { L"Typo %:", PG_WINLAN, 20, 253, 52 }, { L"Burst %:", PG_WINLAN, 116, 253, 58 }, { L"Pause %:", PG_WINLAN, 220, 253, 60 },
+    { L"Miss %:", PG_WINLAN, 246, 222, 46 }, { L"Severity:", PG_WINLAN, 344, 222, 54 },
     { L"Record:", PG_GLOBAL, 20, 403, 62 }, { L"Play:", PG_GLOBAL, 222, 403, 62 },
     { L"Auto-type:", PG_GLOBAL, 20, 431, 62 }, { L"Stop all:", PG_GLOBAL, 222, 431, 62 },
     { L"Clipboard:", PG_GLOBAL, 20, 459, 62 },
@@ -1625,6 +1666,8 @@ static void startType(void) {
     j->typos = tog[TG_TYPOS].on;
     j->docsSafe = tog[TG_DOCS].on;
     j->typoP = getPct(ID_TYPOP, DEF_TYPO);
+    j->missRate = getPct(ID_MISSP, DEF_MISS) / 100.0;
+    j->typoSev = (int)getDbl(ID_TYPOSEV, DEF_SEV);
     j->burstP = getPct(ID_BURSTP, DEF_BURST);
     j->pauseP = getPct(ID_PAUSEP, DEF_PAUSE);
     j->autoGo = tog[TG_AUTOGO].on && j->mode == ID_HUMAN;
@@ -2889,6 +2932,8 @@ static void startClipType(void) {
     j->typos = tog[TG_TYPOS].on;
     j->docsSafe = tog[TG_DOCS].on;
     j->typoP = getPct(ID_TYPOP, DEF_TYPO);
+    j->missRate = getPct(ID_MISSP, DEF_MISS) / 100.0;
+    j->typoSev = (int)getDbl(ID_TYPOSEV, DEF_SEV);
     j->burstP = getPct(ID_BURSTP, DEF_BURST);
     j->pauseP = getPct(ID_PAUSEP, DEF_PAUSE);
     pausedTotal = 0; pauseT0 = 0; InterlockedExchange(&paused, 0);
@@ -3085,6 +3130,8 @@ static void buildUI(void) {
     NUM(L"1.4", 74, 250, 38, ID_TYPOP);
     NUM(L"34", 176, 250, 38, ID_BURSTP);
     NUM(L"14", 282, 250, 38, ID_PAUSEP);
+    NUM(L"8", 294, 219, 40, ID_MISSP);
+    NUM(L"40", 400, 219, 44, ID_TYPOSEV);
     NUM(L"1000", 150, 283, 40, ID_CHUNK);
     NUM(L"2000", 208, 283, 40, ID_CHUNKMAX);
     NUM(L"5", 298, 283, 28, ID_BRKMIN);
@@ -3215,6 +3262,7 @@ static void rescaleAll(void) {
 static const struct { int id; const wchar_t *key; } SAVED[] = {
     { ID_REPEAT, L"Repeat" }, { ID_SPEED, L"Speed" }, { ID_WPM, L"WPM" }, { ID_MS, L"MsPerChar" },
     { ID_DELAY, L"StartDelay" }, { ID_TYPOP, L"TypoPct" }, { ID_BURSTP, L"BurstPct" }, { ID_PAUSEP, L"PausePct" },
+    { ID_MISSP, L"MissPct" }, { ID_TYPOSEV, L"TypoSeverity" },
     { ID_CHUNK, L"ChunkChars" }, { ID_CHUNKMAX, L"ChunkCharsMax" }, { ID_BRKMIN, L"BreakMin" }, { ID_BRKMAX, L"BreakMax" }, { ID_NAVMS, L"FixNavMs" }, { ID_DEDITS, L"FixEdits" },
     { ID_CPS, L"ClickCps" }, { ID_CX, L"ClickX" }, { ID_CY, L"ClickY" }, { ID_CCOUNT, L"ClickCount" },
 };
