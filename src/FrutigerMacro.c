@@ -773,8 +773,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.1"
-#define APP_VERSION_W L"2.0.1"
+#define APP_VERSION   "2.0.4"
+#define APP_VERSION_W L"2.0.4"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
@@ -1698,8 +1698,24 @@ static void startType(void) {
     CloseHandle(CreateThread(NULL, 0, TypeThread, j, 0, NULL));
 }
 
+/* Type one char with humanizer timing and optional slips — but every slip is
+   corrected on the spot, never left in (the diff-fixer must land exactly right). */
+static int typeHumanChar(HState *hs, wchar_t ch, wchar_t *prevp, double typoP) {
+    if (!waitMs(hDelay(hs, ch, *prevp))) return 0;
+    if (typoP > 0 && iswalpha(ch) && rnd() < typoP) {
+        sendChar(neighbor(ch));
+        if (!waitMs(rrange(90, 240))) return 0;
+        sendChar(8);
+        if (!waitMs(rrange(60, 140))) return 0;
+    }
+    sendChar(ch); *prevp = ch;
+    double pp = hPause(hs, ch);
+    if (pp > 0 && !waitMs(pp)) return 0;
+    return 1;
+}
+
 /* ---------- diff-fixer: reconcile the target app's text to the box, humanly ---------- */
-typedef struct { wchar_t *want; int delay, navms, wpm, dedits; double burstP, pauseP, brkMin, brkMax; } DiffJob;
+typedef struct { wchar_t *want; int delay, navms, wpm, dedits, typos; double burstP, pauseP, typoP, brkMin, brkMax; } DiffJob;
 
 /* a review break: freeze, show GO + countdown, resume on GO or timeout */
 static void reviewBreak(double brkMin, double brkMax) {
@@ -1757,6 +1773,7 @@ static DWORD WINAPI DiffThread(LPVOID arg) {
             waitMs(90);
             status(L"Fixing differences…");
             HState hs = { 60000.0 / (j->wpm * 5.0), 1.0, j->burstP / 100.0, j->pauseP / 100.0, 0 };
+            double tp = j->typos ? j->typoP / 100.0 : 0;   /* slips, always self-corrected; never missed */
             const wchar_t *T = have, *D = j->want;
             int lt = (int)wcslen(T), ld = (int)wcslen(D);
             int p = 0; while (p < lt && p < ld && T[p] == D[p]) p++;
@@ -1768,7 +1785,7 @@ static DWORD WINAPI DiffThread(LPVOID arg) {
             if (!stopFlag && (tn > 2000 || dn > 2000)) {
                 int edits = 0;
                 for (int k = 0; k < tn && !stopFlag; k++) { sendVk(VK_DELETE, 0); sendVk(VK_DELETE, 1); if (!waitMs(rrange(35, 80))) break; if (j->dedits > 0 && ++edits >= j->dedits) { reviewBreak(j->brkMin, j->brkMax); edits = 0; if (stopFlag) break; } }
-                for (int k = 0; k < dn && !stopFlag; k++) { if (!waitMs(hDelay(&hs, Dm[k], prev))) break; sendChar(Dm[k]); prev = Dm[k]; double pp = hPause(&hs, Dm[k]); if (pp > 0 && !waitMs(pp)) break; if (j->dedits > 0 && ++edits >= j->dedits && (Dm[k] == L' ' || Dm[k] == L'\n')) { reviewBreak(j->brkMin, j->brkMax); edits = 0; if (stopFlag) break; } }
+                for (int k = 0; k < dn && !stopFlag; k++) { if (!typeHumanChar(&hs, Dm[k], &prev, tp)) break; if (j->dedits > 0 && ++edits >= j->dedits && (Dm[k] == L' ' || Dm[k] == L'\n')) { reviewBreak(j->brkMin, j->brkMax); edits = 0; if (stopFlag) break; } }
             } else if (!stopFlag) {
                 int W = dn + 1;
                 int *dp = calloc((size_t)(tn + 1) * W, sizeof(int));
@@ -1793,7 +1810,7 @@ static DWORD WINAPI DiffThread(LPVOID arg) {
                             sendVk(VK_DELETE, 0); sendVk(VK_DELETE, 1); if (!waitMs(rrange(35, 80))) break;
                             if (j->dedits > 0 && ++edits >= j->dedits) wantBreak = 1;
                         } else {
-                            if (!waitMs(hDelay(&hs, oc[q], prev))) break; sendChar(oc[q]); prev = oc[q]; double pp = hPause(&hs, oc[q]); if (pp > 0 && !waitMs(pp)) break;
+                            if (!typeHumanChar(&hs, oc[q], &prev, tp)) break;
                             if (j->dedits > 0 && ++edits >= j->dedits) wantBreak = 1;
                         }
                     }
@@ -1821,6 +1838,8 @@ static void startDiffFix(void) {
     j->wpm = (int)getDbl(ID_WPM, 60); if (j->wpm < 1) j->wpm = 1;
     j->burstP = getPct(ID_BURSTP, DEF_BURST);
     j->pauseP = getPct(ID_PAUSEP, DEF_PAUSE);
+    j->typos = tog[TG_TYPOS].on;
+    j->typoP = getPct(ID_TYPOP, DEF_TYPO);
     j->dedits = (int)getDbl(ID_DEDITS, 40); if (j->dedits < 0) j->dedits = 0;
     j->brkMin = 60000.0; j->brkMax = 300000.0;   /* review break: 1-5 min */
     pausedTotal = 0; pauseT0 = 0; InterlockedExchange(&paused, 0);
