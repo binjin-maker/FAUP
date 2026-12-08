@@ -773,8 +773,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.3"
-#define APP_VERSION_W L"2.0.3"
+#define APP_VERSION   "2.0.1"
+#define APP_VERSION_W L"2.0.1"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
