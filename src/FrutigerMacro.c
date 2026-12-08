@@ -604,24 +604,24 @@ static UINT hkMods(WORD v) {
     return MOD_NOREPEAT | ((m & HOTKEYF_CONTROL) ? MOD_CONTROL : 0) |
            ((m & HOTKEYF_SHIFT) ? MOD_SHIFT : 0) | ((m & HOTKEYF_ALT) ? MOD_ALT : 0);
 }
-static void unregisterAll(void) { for (int i = 0; i < HK_N; i++) UnregisterHotKey(hMain, i + 1); UnregisterHotKey(hMain, HK_N + 1); UnregisterHotKey(hMain, HK_N + 2); UnregisterHotKey(hMain, HK_N + 3); }
+static void unregisterAll(void) { for (int i = 0; i < HK_N; i++) UnregisterHotKey(hFrame, i + 1); UnregisterHotKey(hFrame, HK_N + 1); UnregisterHotKey(hFrame, HK_N + 2); UnregisterHotKey(hFrame, HK_N + 3); }
 static void registerAll(void) {
-    for (int i = 0; i < HK_N; i++) if (hkVal[i]) RegisterHotKey(hMain, i + 1, hkMods(hkVal[i]), LOBYTE(hkVal[i]));
-    RegisterHotKey(hMain, HK_N + 1, MOD_NOREPEAT, VK_F7);   /* fixed Pause/Resume */
-    RegisterHotKey(hMain, HK_N + 2, MOD_NOREPEAT, VK_F6);   /* fixed auto-clicker toggle */
-    RegisterHotKey(hMain, HK_N + 3, MOD_NOREPEAT, VK_F12);  /* fixed Magic type toggle */
+    for (int i = 0; i < HK_N; i++) if (hkVal[i]) RegisterHotKey(hFrame, i + 1, hkMods(hkVal[i]), LOBYTE(hkVal[i]));
+    RegisterHotKey(hFrame, HK_N + 1, MOD_NOREPEAT, VK_F7);   /* fixed Pause/Resume */
+    RegisterHotKey(hFrame, HK_N + 2, MOD_NOREPEAT, VK_F6);   /* fixed auto-clicker toggle */
+    RegisterHotKey(hFrame, HK_N + 3, MOD_NOREPEAT, VK_F12);  /* fixed Magic type toggle */
 }
 
 static void applyHotkeys(int fromControls) {
     wchar_t nm[64], lbl[96], bad[256] = L"";
     for (int i = 0; i < HK_N; i++) {
-        UnregisterHotKey(hMain, i + 1);
+        UnregisterHotKey(hFrame, i + 1);
         if (fromControls) hkVal[i] = (WORD)SendMessageW(hHk[i], HKM_GETHOTKEY, 0, 0);
         BYTE m = HIBYTE(hkVal[i]);
         UINT mods = MOD_NOREPEAT | ((m & HOTKEYF_CONTROL) ? MOD_CONTROL : 0) |
                     ((m & HOTKEYF_SHIFT) ? MOD_SHIFT : 0) | ((m & HOTKEYF_ALT) ? MOD_ALT : 0);
         hkName(hkVal[i], nm, 64);
-        if (hkVal[i] && !RegisterHotKey(hMain, i + 1, mods, LOBYTE(hkVal[i]))) {
+        if (hkVal[i] && !RegisterHotKey(hFrame, i + 1, mods, LOBYTE(hkVal[i]))) {
             wcscat(bad, nm); wcscat(bad, L" ");
         }
         swprintf(lbl, 96, L"%s (%s)", (i == HK_TYPE && resumeIdx > 0) ? L"Resume" : BTNBASE[i], nm);
@@ -630,9 +630,9 @@ static void applyHotkeys(int fromControls) {
         wchar_t v[16]; swprintf(v, 16, L"%u", hkVal[i]);
         WritePrivateProfileStringW(L"Hotkeys", HKKEY[i], v, iniPath);
     }
-    UnregisterHotKey(hMain, HK_N + 1); RegisterHotKey(hMain, HK_N + 1, MOD_NOREPEAT, VK_F7);   /* fixed Pause/Resume */
-    UnregisterHotKey(hMain, HK_N + 2); RegisterHotKey(hMain, HK_N + 2, MOD_NOREPEAT, VK_F6);   /* fixed auto-clicker toggle */
-    UnregisterHotKey(hMain, HK_N + 3); RegisterHotKey(hMain, HK_N + 3, MOD_NOREPEAT, VK_F12);  /* fixed Magic type toggle */
+    UnregisterHotKey(hFrame, HK_N + 1); RegisterHotKey(hFrame, HK_N + 1, MOD_NOREPEAT, VK_F7);   /* fixed Pause/Resume */
+    UnregisterHotKey(hFrame, HK_N + 2); RegisterHotKey(hFrame, HK_N + 2, MOD_NOREPEAT, VK_F6);   /* fixed auto-clicker toggle */
+    UnregisterHotKey(hFrame, HK_N + 3); RegisterHotKey(hFrame, HK_N + 3, MOD_NOREPEAT, VK_F12);  /* fixed Magic type toggle */
     if (bad[0]) status(L"Couldn't register %s— another app is using it. Pick a different combo.", bad);
     else if (fromControls) status(L"Hotkeys applied and saved.");
 }
@@ -773,8 +773,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.2"
-#define APP_VERSION_W L"2.0.2"
+#define APP_VERSION   "2.0.5"
+#define APP_VERSION_W L"2.0.5"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
@@ -2411,6 +2411,7 @@ static void trayRestore(void) { trayRemove(); ShowWindow(hFrame, SW_SHOW); ShowW
 
 static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
+    case WM_HOTKEY: return SendMessageW(hMain, WM_HOTKEY, wp, lp);   /* hotkeys live on the top-level window so they fire while hidden */
     case WM_NCHITTEST: {
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         ScreenToClient(h, &p);
@@ -3557,7 +3558,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         saveSettings();
         stopAll();
-        for (int i = 0; i < HK_N; i++) UnregisterHotKey(h, i + 1);
+        for (int i = 0; i < HK_N; i++) UnregisterHotKey(hFrame, i + 1);
         return 0;
     }
     return DefWindowProcW(h, m, wp, lp);
