@@ -39,7 +39,7 @@ typedef struct { DWORD delay; int type, a, b, c; wchar_t *text; } Ev;
 
 enum { ID_REC = 101, ID_STOP, ID_PLAY, ID_SAVE, ID_LOAD, ID_CLEAR, ID_REPEAT, ID_SPEED, ID_MOVES,
        ID_TEXT = 201, ID_FIXWPM, ID_FIXMS, ID_HUMAN, ID_WPM, ID_MS, ID_DELAY, ID_TYPOS, ID_TYPE, ID_TSTOP,
-       ID_TYPOP, ID_BURSTP, ID_PAUSEP, ID_MISSP, ID_TYPOSEV, ID_CHUNK, ID_CHUNKMAX, ID_BRKMIN, ID_BRKMAX, ID_GO, ID_LOADTXT, ID_DIFFFIX, ID_NAVMS, ID_DEDITS,
+       ID_TYPOP, ID_BURSTP, ID_PAUSEP, ID_MISSP, ID_TYPOSEV, ID_MMISS, ID_CHUNK, ID_CHUNKMAX, ID_BRKMIN, ID_BRKMAX, ID_GO, ID_LOADTXT, ID_DIFFFIX, ID_NAVMS, ID_DEDITS,
        ID_LIST = 601, ID_EDELAY, ID_EEVENT, ID_EARGS, ID_EUPD, ID_EINS, ID_EDEL, ID_EUP, ID_EDOWN,
        ID_ESCALE, ID_ESCALEGO, ID_ESTRIP, ID_ESAVE, ID_PRESET, ID_PSAVE, ID_PDEL,
        ID_UACTION = 701, ID_KBLOCK, ID_MAGIC, ID_UNOTES,
@@ -831,8 +831,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.7"
-#define APP_VERSION_W L"2.0.7"
+#define APP_VERSION   "2.0.8"
+#define APP_VERSION_W L"2.0.8"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
@@ -1166,7 +1166,7 @@ static void textAt(HDC dc, HFONT f, const wchar_t *t, int lx, int ly, int lw, in
     DrawTextW(dc, t, -1, &r, fmt);
 }
 
-enum { TG_MOVES, TG_FIXWPM, TG_FIXMS, TG_HUMAN, TG_TYPOS, TG_DOCS, TG_UCHECK, TG_UAUTO, TG_AUTOGO, TG_PLAYHUMAN, TG_CLKCUR, TG_CLKHUMAN, TG_N };
+enum { TG_MOVES, TG_FIXWPM, TG_FIXMS, TG_HUMAN, TG_TYPOS, TG_DOCS, TG_UCHECK, TG_UAUTO, TG_AUTOGO, TG_PLAYHUMAN, TG_CLKCUR, TG_CLKHUMAN, TG_MAGHUMAN, TG_N };
 typedef struct { const wchar_t *t; int page, x, y, w, radio, on; } Tog;
 static Tog tog[TG_N] = {
     { L"Record mouse moves",    PG_MACRO, 272, 112, 148, 0, 1 },
@@ -1179,6 +1179,7 @@ static Tog tog[TG_N] = {
     { L"Auto-install updates",   PG_UPDATE, 222, 280, 198, 0, 1 },
     { L"Auto-go",               PG_WINLAN,  20, 283,  84, 0, 0 },
     { L"Humanize play",         PG_MACRO,  272, 127, 148, 0, 0 },
+    { L"Magic typos",           PG_INSTR, 272, 218, 110, 0, 0 },
     { L"At cursor",             PG_CLICK,  20, 155, 100, 0, 1 },
     { L"Humanize interval",     PG_CLICK, 150, 155, 160, 0, 0 },
 };
@@ -1187,6 +1188,7 @@ typedef struct { const wchar_t *t; int page, x, y, w; } Lbl;
 static const Lbl LBLS[] = {
     { L"Repeat (0 = ∞):", PG_MACRO, 20, 115, 92 }, { L"Speed ×", PG_MACRO, 166, 115, 46 },
     { L"WPM:", PG_INSTR, 20, 251, 40 }, { L"ms/char:", PG_INSTR, 112, 251, 60 }, { L"Start delay (s):", PG_INSTR, 226, 251, 102 },
+    { L"Miss %:", PG_INSTR, 384, 221, 44 },
     { L"Nav:", PG_INSTR, 112, 286, 30 }, { L"Edits/brk:", PG_INSTR, 176, 286, 56 },
     { L"Typo %:", PG_WINLAN, 20, 253, 52 }, { L"Burst %:", PG_WINLAN, 116, 253, 58 }, { L"Pause %:", PG_WINLAN, 220, 253, 60 },
     { L"Miss %:", PG_WINLAN, 246, 222, 46 }, { L"Severity:", PG_WINLAN, 344, 222, 54 },
@@ -3066,6 +3068,7 @@ static LRESULT CALLBACK GuardProc(int code, WPARAM wp, LPARAM lp) {
 }
 
 static wchar_t *magicText; static int magicIdx, magicLen;
+static int magicHuman, magicFixLeft; static double magicMiss, magicTypoP;
 
 static void setMagicLabel(void) {
     HWND b = GetDlgItem(hMain, ID_MAGIC);
@@ -3098,23 +3101,50 @@ static void magicStart(void) {
     if (!n) { free(text); status(L"Magic Type: the Instruct text box is empty."); return; }
     magicIdx = (resumeValid(text) && resumeIdx < n) ? resumeIdx : 0;
     magicText = text; magicLen = n;
+    magicHuman = tog[TG_MAGHUMAN].on;
+    magicTypoP = magicHuman ? getPct(ID_TYPOP, DEF_TYPO) / 100.0 : 0;
+    magicMiss = magicHuman ? getPct(ID_MMISS, DEF_MISS) / 100.0 : 0;
+    magicFixLeft = 0;
     resetTextFormat(te);
     hlPrev = -1;
     highlight(magicIdx);
     SendMessageW(te, EM_SETREADONLY, TRUE, 0);
     magicOn = 1;
     setMagicLabel();
-    status(L"Magic Type on — click into your doc and mash any keys. Each one types the next character. Click Magic again to stop.");
+    status(magicHuman
+        ? L"Magic Type on (humanized) — mash keys to type. It'll slip in typos you must backspace out before it types on."
+        : L"Magic Type on — click into your doc and mash any keys. Each one types the next character. Click Magic again to stop.");
 }
 
 static void magicKey(int back) {
     if (!magicOn) return;
     if (back) {
+        if (magicFixLeft > 0) {                 /* clearing a slip we locked on */
+            sendChar(8); magicFixLeft--;
+            if (magicFixLeft > 0) status(L"✶ Keep backspacing — %d to clear", magicFixLeft);
+            else status(L"✶ Cleared — keep typing");
+            return;
+        }
         if (magicIdx > 0) { sendChar(8); magicIdx--; highlight(magicIdx); }
         return;
     }
+    if (magicFixLeft > 0) return;               /* locked: only backspace does anything */
     if (magicIdx >= magicLen) { magicStop(1); return; }
-    sendChar(magicText[magicIdx++]);
+    wchar_t c = magicText[magicIdx];
+    if (magicTypoP > 0 && iswalpha(c) && rnd() < magicTypoP) {
+        sendChar(neighbor(c));
+        if (rnd() < magicMiss) {                /* missed slip: wrong letter stands in for the char */
+            magicIdx++;
+            if (magicIdx >= magicLen) { magicStop(1); return; }
+            highlight(magicIdx);
+            status(L"✨ Magic Type — %d of %d (missed a typo)", magicIdx, magicLen);
+        } else {
+            magicFixLeft = 1;                   /* lock forward typing until it's backspaced out */
+            status(L"✶ Typo — backspace to clear it, then keep going");
+        }
+        return;
+    }
+    sendChar(c); magicIdx++;
     if (magicIdx >= magicLen) magicStop(1);
     else {
         highlight(magicIdx);
@@ -3207,6 +3237,7 @@ static void buildUI(void) {
     NUM(L"100", 62, 248, 44, ID_WPM);
     NUM(L"50", 174, 248, 44, ID_MS);
     NUM(L"3", 330, 248, 40, ID_DELAY);
+    NUM(L"8", 430, 218, 34, ID_MMISS);
     NUM(L"12", 142, 283, 28, ID_NAVMS);
     NUM(L"40", 232, 283, 28, ID_DEDITS);
     BTN(L"Fix target", 266, 282, 152, 28, ID_DIFFFIX);
@@ -3351,11 +3382,11 @@ static void rescaleAll(void) {
 static const struct { int id; const wchar_t *key; } SAVED[] = {
     { ID_REPEAT, L"Repeat" }, { ID_SPEED, L"Speed" }, { ID_WPM, L"WPM" }, { ID_MS, L"MsPerChar" },
     { ID_DELAY, L"StartDelay" }, { ID_TYPOP, L"TypoPct" }, { ID_BURSTP, L"BurstPct" }, { ID_PAUSEP, L"PausePct" },
-    { ID_MISSP, L"MissPct" }, { ID_TYPOSEV, L"TypoSeverity" },
+    { ID_MISSP, L"MissPct" }, { ID_TYPOSEV, L"TypoSeverity" }, { ID_MMISS, L"MagicMissPct" },
     { ID_CHUNK, L"ChunkChars" }, { ID_CHUNKMAX, L"ChunkCharsMax" }, { ID_BRKMIN, L"BreakMin" }, { ID_BRKMAX, L"BreakMax" }, { ID_NAVMS, L"FixNavMs" }, { ID_DEDITS, L"FixEdits" },
     { ID_CPS, L"ClickCps" }, { ID_CX, L"ClickX" }, { ID_CY, L"ClickY" }, { ID_CCOUNT, L"ClickCount" },
 };
-static const wchar_t *TOGKEY[TG_N] = { L"RecordMoves", L"ModeFixedWPM", L"ModeFixedMs", L"ModeHumanizer", L"Typos", L"DocsSafe", L"AutoCheck", L"AutoInstall", L"AutoGo", L"HumanPlay", L"ClickAtCursor", L"ClickHumanize" };
+static const wchar_t *TOGKEY[TG_N] = { L"RecordMoves", L"ModeFixedWPM", L"ModeFixedMs", L"ModeHumanizer", L"Typos", L"DocsSafe", L"AutoCheck", L"AutoInstall", L"AutoGo", L"HumanPlay", L"ClickAtCursor", L"ClickHumanize", L"MagicHumanize" };
 
 static void loadSettings(void) {
     wchar_t b[64];
