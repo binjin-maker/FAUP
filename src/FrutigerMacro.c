@@ -324,6 +324,7 @@ static double hDelay(HState *s, wchar_t c, wchar_t prev) {
     double d = s->base * s->mul * (1 + 0.3 * gauss());
     if (c == prev) d *= 0.7;
     if (needsShift(c)) d += s->base * 0.4;
+    d += 3.5 * gauss() + rrange(-1.5, 1.5);   /* fine per-key twitch: a few literal ms of jitter */
     if (d < 18) d = 18;
     /* keep the dips and peaks, but bleed the running drift back so the keystroke
        rate converges on the target WPM instead of running fast forever */
@@ -830,8 +831,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.6"
-#define APP_VERSION_W L"2.0.6"
+#define APP_VERSION   "2.0.7"
+#define APP_VERSION_W L"2.0.7"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
