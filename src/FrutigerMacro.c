@@ -364,6 +364,47 @@ static void caretRun(int vk, int n) {
     }
 }
 
+static int wordSpan(const wchar_t *t, int i, int len) { int n = 0; while (i + n < len && iswalpha(t[i + n])) n++; return n; }
+static int wordHard(const wchar_t *t, int i, int wl) {
+    int run = 0, mx = 0, rare = 0;
+    for (int k = 0; k < wl; k++) {
+        wchar_t c = towlower(t[i + k]);
+        int vowel = (c == L'a' || c == L'e' || c == L'i' || c == L'o' || c == L'u' || c == L'y');
+        if (!vowel) { if (++run > mx) mx = run; } else run = 0;
+        if (wcschr(L"qxzjkwvf", c)) rare++;
+    }
+    return wl + (mx >= 3 ? mx * 2 : 0) + rare * 2;
+}
+static void misspell(const wchar_t *w, int wl, wchar_t *out) {
+    for (int k = 0; k <= wl; k++) out[k] = w[k];
+    if (wl < 3) { out[wl] = w[wl - 1]; out[wl + 1] = 0; return; }
+    int kind = (int)(rnd() * 4), p = 1 + (int)(rnd() * (wl - 2));
+    if (kind == 0 && p < wl - 1) { wchar_t t = out[p]; out[p] = out[p + 1]; out[p + 1] = t; }
+    else if (kind == 1) out[p] = neighbor(out[p]);
+    else if (kind == 2) { for (int k = wl; k > p; k--) out[k] = out[k - 1]; out[wl + 1] = 0; }
+    else { for (int k = p; k < wl; k++) out[k] = out[k + 1]; }
+    if (!wcscmp(out, w)) { out[p] = neighbor(w[p]); out[wl] = 0; }
+}
+/* Fumble a hard word: type a wrong spelling or two, delete back, then get it right. */
+static int struggleWord(TypeJob *j, HState *s, const wchar_t *word, int wl, int at) {
+    double sev = j->typoSev / 100.0; if (sev < 0) sev = 0; if (sev > 1) sev = 1;
+    int tries = 1 + (rnd() < 0.25 + 0.4 * sev ? 1 : 0);
+    wchar_t prev = L' ';
+    for (int a = 0; a < tries && !stopFlag; a++) {
+        wchar_t att[80]; misspell(word, wl, att); int al = (int)wcslen(att), ex = 0;
+        for (int k = 0; k < al && !stopFlag; k++) { if (!waitMs(hDelay(s, att[k], prev))) return 0; sendChar(att[k]); prev = att[k]; j->stopExtra = ++ex; }
+        if (stopFlag) return 0;
+        if (!waitMs(rrange(220, 600) + 300 * sev)) return 0;
+        for (int k = 0; k < al && !stopFlag; k++) { sendChar(8); j->stopExtra = --ex; double b = rrange(40, 90); if (rnd() < 0.1) b += rrange(120, 260); if (!waitMs(b)) return 0; }
+        if (stopFlag) return 0;
+        j->stopExtra = 0;
+        if (!waitMs(rrange(150, 450))) return 0;
+        prev = L' ';
+    }
+    for (int k = 0; k < wl && !stopFlag; k++) { if (!waitMs(hDelay(s, word[k], prev))) return 0; HLJ(j, at + k); sendChar(word[k]); prev = word[k]; j->stopAt = at + k + 1; j->stopExtra = 0; }
+    return 1;
+}
+
 static void humanType(TypeJob *j) {
     HState s = { 60000.0 / (j->wpm * 5.0), 1.0, j->burstP / 100.0, j->pauseP / 100.0, 0 };
     double base0 = s.base;
@@ -376,6 +417,22 @@ static void humanType(TypeJob *j) {
         if (i > 400 && s.base < base0 * 1.3) s.base *= 1.00004;   /* gentle fatigue: typing drifts slower over a long passage */
         wchar_t c = j->text[i], prev = i ? j->text[i - 1] : 0;
         if (c == L'\r') continue;
+
+        /* word-level: hesitate on hard words, and sometimes fumble the spelling first */
+        if (iswalpha(c) && i > safeUntil && (i == 0 || !iswalpha(j->text[i - 1]))) {
+            int wl = wordSpan(j->text, i, len);
+            if (wl >= 8 || (wl >= 4 && wordHard(j->text, i, wl) >= 11)) {
+                double sev = j->typoSev / 100.0; if (sev < 0) sev = 0; if (sev > 1) sev = 1;
+                if (j->typos && wl <= 60 && rnd() < 0.06 + 0.12 * sev) {
+                    if (!struggleWord(j, &s, j->text + i, wl, i)) break;
+                    safeUntil = i + wl; sinceBreak += wl; i += wl - 1;
+                    double p = hPause(&s, j->text[i]); if (p > 0 && !waitMs(p)) break;
+                    continue;
+                }
+                if (rnd() < 0.20 + 0.15 * sev && !waitMs(rrange(300, 900) * (0.5 + sev))) break;
+            }
+        }
+
         if (!waitMs(hDelay(&s, c, prev))) break;
 
         wchar_t wrong = (i > safeUntil && iswalpha(c) && rnd() < typoP) ? neighbor(c) : 0;
@@ -773,8 +830,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.5"
-#define APP_VERSION_W L"2.0.5"
+#define APP_VERSION   "2.0.6"
+#define APP_VERSION_W L"2.0.6"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
