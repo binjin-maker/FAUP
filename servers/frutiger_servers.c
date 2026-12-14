@@ -1,9 +1,4 @@
-/* Frutiger Servers - activity monitor + announcements for Frutiger Astro.
-   Native Win32, no dependencies. Serves a dashboard at http://127.0.0.1:8787/.
-   It only listens: it receives heartbeats and shows a dashboard, and it can
-   push DISPLAY-ONLY announcements (text a user sees and dismisses). It cannot
-   run anything on a copy, change its settings, or delete it. No file contents,
-   typed text, or PC data are ever received - only app/version/heartbeat. */
+
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -26,7 +21,6 @@ static char *nexttok(char **s, char sep) {
 #define DISCO_PORT 8788
 static char g_addr[32] = "127.0.0.1";
 
-/* best-effort primary LAN IP (no packets sent) */
 static void find_local_ip(void) {
     SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
     if (s == INVALID_SOCKET) return;
@@ -42,7 +36,6 @@ static void find_local_ip(void) {
     closesocket(s);
 }
 
-/* answer LAN discovery pings: a copy broadcasts, we reply so it learns our address+port */
 static DWORD WINAPI DiscoThread(LPVOID a) {
     (void)a;
     SOCKET u = socket(AF_INET, SOCK_DGRAM, 0);
@@ -69,13 +62,13 @@ static DWORD WINAPI DiscoThread(LPVOID a) {
 
 typedef struct { char id[40], app[20], ver[20], nick[64]; long long first, last; int used, gone, working; unsigned char hist[48]; int hn; } Inst;
 typedef struct { int id; char target[40], text[300]; long long created; int used; } Ann;
-typedef struct { char key[24]; int spent; char byid[40]; long long when; } Key;   /* one-time activation key */
+typedef struct { char key[24]; int spent; char byid[40]; long long when; } Key;
 
 #define MAXK 8192
 static Inst g_inst[MAXI]; static int g_ni;
 static Ann g_ann[MAXA]; static int g_na, g_seq;
 static Key g_key[MAXK]; static int g_nk;
-static char g_dism[MAXD][96]; static int g_nd;        /* "installid|annid" */
+static char g_dism[MAXD][96]; static int g_nd;
 static unsigned long long g_rng = 0x9e3779b97f4a7c15ULL;
 static CRITICAL_SECTION g_lock;
 static char g_dat[MAX_PATH];
@@ -83,7 +76,6 @@ static HWND g_win;
 
 static long long now_s(void) { return (long long)time(NULL); }
 
-/* ---------- tiny growable buffer ---------- */
 typedef struct { char *p; size_t len, cap; } Buf;
 static void bput(Buf *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) { b->cap = (b->len + n + 1) * 2; b->p = realloc(b->p, b->cap); }
@@ -94,14 +86,14 @@ static void bf(Buf *b, const char *fmt, ...) {
     char t[1200]; va_list a; va_start(a, fmt); int n = vsnprintf(t, sizeof t, fmt, a); va_end(a);
     if (n > 0) bput(b, t, (size_t)n < sizeof t ? (size_t)n : sizeof t - 1);
 }
-static void besc(Buf *b, const char *s) {           /* HTML escape */
+static void besc(Buf *b, const char *s) {
     for (; *s; s++) {
         if (*s == '&') bs(b, "&amp;"); else if (*s == '<') bs(b, "&lt;");
         else if (*s == '>') bs(b, "&gt;"); else if (*s == '"') bs(b, "&quot;");
         else bput(b, s, 1);
     }
 }
-static void jesc(Buf *b, const char *s) {            /* JSON string escape */
+static void jesc(Buf *b, const char *s) {
     for (; *s; s++) {
         unsigned char c = *s;
         if (c == '"' || c == '\\') { bput(b, "\\", 1); bput(b, (char *)&c, 1); }
@@ -110,7 +102,6 @@ static void jesc(Buf *b, const char *s) {            /* JSON string escape */
     }
 }
 
-/* ---------- url decode + query ---------- */
 static int hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; }
 static void urldec(const char *s, char *out, int n) {
     int i = 0;
@@ -138,7 +129,6 @@ static int qget(const char *q, const char *key, char *out, int n) {
 }
 static void strip_nl(char *s) { for (; *s; s++) if (*s == '\n' || *s == '\r') *s = ' '; }
 
-/* ---------- persistence ---------- */
 static void save_locked(void) {
     FILE *f = fopen(g_dat, "wb"); if (!f) return;
     for (int i = 0; i < g_ni; i++) if (g_inst[i].used)
@@ -190,12 +180,11 @@ static void load(void) {
     fclose(f);
 }
 
-/* ---------- one-time keys ---------- */
 static unsigned long long nrand(void) {
     g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return g_rng;
 }
-static void gen_key(char *out) {   /* out >= 20 bytes -> XXXX-XXXX-XXXX-XXXX */
-    static const char A[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   /* 32 chars, no 0 O 1 I */
+static void gen_key(char *out) {
+    static const char A[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     LARGE_INTEGER q; QueryPerformanceCounter(&q); g_rng ^= (unsigned long long)q.QuadPart;
     int o = 0;
     for (int g = 0; g < 4; g++) {
@@ -209,7 +198,7 @@ static Key *find_key(const char *k) {
     return NULL;
 }
 static int keys_unused(void) { int n = 0; for (int i = 0; i < g_nk; i++) if (!g_key[i].spent) n++; return n; }
-static int gen_batch(int count, char *out, int outsz) {   /* under g_lock; out gets newline-separated keys */
+static int gen_batch(int count, char *out, int outsz) {
     int made = 0, o = 0;
     for (int n = 0; n < count && g_nk < MAXK; n++) {
         char k[24]; do { gen_key(k); } while (find_key(k));
@@ -221,7 +210,6 @@ static int gen_batch(int count, char *out, int outsz) {   /* under g_lock; out g
     return made;
 }
 
-/* ---------- model ops (call under lock) ---------- */
 static Inst *find_inst(const char *id) {
     for (int i = 0; i < g_ni; i++) if (g_inst[i].used && !strcmp(g_inst[i].id, id)) return &g_inst[i];
     return NULL;
@@ -231,11 +219,11 @@ static int dismissed(const char *id, int ann) {
     for (int i = 0; i < g_nd; i++) if (!strcmp(g_dism[i], key)) return 1;
     return 0;
 }
-static int pending_ann(const char *id, char *textout, int n) {   /* newest undismissed for id */
+static int pending_ann(const char *id, char *textout, int n) {
     for (int i = g_na - 1; i >= 0; i--) {
         Ann *a = &g_ann[i];
         if (!a->used) continue;
-        if (a->target[0] && strcmp(a->target, id)) continue;      /* targeted elsewhere */
+        if (a->target[0] && strcmp(a->target, id)) continue;
         if (dismissed(id, a->id)) continue;
         strncpy(textout, a->text, n - 1); textout[n - 1] = 0;
         return a->id;
@@ -243,7 +231,6 @@ static int pending_ann(const char *id, char *textout, int n) {   /* newest undis
     return 0;
 }
 
-/* ---------- dashboard ---------- */
 static const char *CSS =
 "*{box-sizing:border-box;font-family:'Segoe UI',system-ui,sans-serif}"
 "body{margin:0;min-height:100vh;color:#0e345c;background:linear-gradient(#1688d6,#8ad4f7 45%,#eefbff 70%,#bfe89a 100%)}"
@@ -284,7 +271,6 @@ static void dashboard(Buf *b) {
           "<div class=\"cards\"><div class=\"card\"><div class=\"n\">%d</div><div class=\"l\">Active now</div></div>"
           "<div class=\"card\"><div class=\"n\">%d</div><div class=\"l\">Total installs</div></div></div>", online, g_ni);
 
-    /* compose announcement */
     bs(b, "<div class=\"panel\"><h2>Send an announcement</h2>"
           "<form class=\"cmp\" action=\"/announce\" method=\"get\">"
           "<input type=\"text\" name=\"text\" maxlength=\"280\" placeholder=\"Message shown on copies until the user dismisses it\" required>"
@@ -294,7 +280,7 @@ static void dashboard(Buf *b) {
         besc(b, g_inst[i].nick[0] ? g_inst[i].nick : g_inst[i].id); bs(b, " (online)</option>");
     }
     bs(b, "</select><button class=\"btn\">Send</button></form>");
-    /* active announcements */
+
     int any = 0;
     for (int i = g_na - 1; i >= 0; i--) if (g_ann[i].used) {
         any = 1;
@@ -307,7 +293,6 @@ static void dashboard(Buf *b) {
     if (!any) bs(b, "<div class=\"empty\">No active announcements.</div>");
     bs(b, "</div>");
 
-    /* emergency: recall / notice command builder (recalls go through the signed publish, not a live button) */
     bs(b, "<div class=\"panel\"><h2>Emergency &middot; recall &amp; notice</h2>"
           "<div style=\"padding:12px 16px;font-size:12.5px;color:#20405c\">These are issued by publishing to the update channel (so they're authenticated and can't be forged). "
           "Fill this in, then run the command it builds in your FAUP clone.</div>"
@@ -324,7 +309,6 @@ static void dashboard(Buf *b) {
           "if(!v){rout.value='enter a version first';return;}var c='python faup.py recall '+v+' \"'+m+'\"';"
           "if(e)c+=' --eta=\"'+e+'\"';c+=document.getElementById('rmode').value+' --confirm';rout.value=c;}</script></div>");
 
-    /* installs */
     bs(b, "<div class=\"panel\"><h2>Copies</h2>");
     int shown = 0;
     for (int pass = 1; pass >= 0; pass--)
@@ -354,7 +338,6 @@ static void dashboard(Buf *b) {
           "</script></div></body></html>");
 }
 
-/* ---------- request handling ---------- */
 static void http_send(SOCKET c, const char *status, const char *ctype, const char *body, size_t n) {
     char hdr[256];
     int h = snprintf(hdr, sizeof hdr,
@@ -402,11 +385,11 @@ static void handle(SOCKET c) {
     }
     if (!strcmp(path, "/activate")) {
         char key[24], id[40]; qget(q, "key", key, sizeof key); qget(q, "id", id, sizeof id);
-        const char *resp = "BAD";                       /* unknown key */
+        const char *resp = "BAD";
         if (key[0]) {
             Key *k = find_key(key);
             if (k) {
-                if (k->spent) resp = "USED";            /* already redeemed - dead forever */
+                if (k->spent) resp = "USED";
                 else { k->spent = 1; strncpy(k->byid, id, 39); k->byid[39] = 0; k->when = now_s(); save_locked(); resp = "OK"; }
             }
         }
@@ -444,7 +427,6 @@ static DWORD WINAPI ServerThread(LPVOID arg) {
     for (;;) { SOCKET c = accept(srv, NULL, NULL); if (c == INVALID_SOCKET) continue; handle(c); shutdown(c, SD_BOTH); closesocket(c); }
 }
 
-/* ---------- native panel ---------- */
 #define IDC_LIST 100
 #define IDC_NICK 101
 #define IDC_SAVENK 102
@@ -459,7 +441,7 @@ static DWORD WINAPI ServerThread(LPVOID arg) {
 
 static HFONT g_ui, g_hdr, g_small;
 static HWND g_list, g_nick, g_annedit, g_target, g_rcver, g_rcmsg, g_rceta, g_sent, g_keys;
-static int g_sel = -1;   /* instance index of the selected copy, kept even when the list loses focus */
+static int g_sel = -1;
 
 static HWND mkctl(HWND h, HINSTANCE hi, const wchar_t *cls, const wchar_t *txt, DWORD st, DWORD ex, int x, int y, int w, int hh, int id) {
     HWND c = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | st, x, y, w, hh, h, (HMENU)(INT_PTR)id, hi, NULL);
@@ -511,7 +493,6 @@ static void refreshUI(HWND h) {
     RECT hr = {0, 0, 744, 66}; InvalidateRect(h, &hr, FALSE);
 }
 
-/* tiny per-copy activity sparkline: amber=working, green=online, grey=offline, newest at right */
 static void drawSpark(HDC dc, RECT *r, int idx) {
     int n = g_inst[idx].hn; if (n > 48) n = 48;
     int W = r->right - r->left - 10, H = r->bottom - r->top - 7;
@@ -616,7 +597,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND:
         if (LOWORD(wp) == IDC_SAVENK) {
-            int idx = g_sel;   /* the copy picked in the list, remembered even after you click into the box */
+            int idx = g_sel;
             if (idx < 0) { MessageBoxW(h, L"Pick a copy in the list first, then type a nickname.", L"Frutiger Servers", MB_ICONINFORMATION); return 0; }
             wchar_t nk[64]; GetWindowTextW(g_nick, nk, 64);
             char na[96]; WideCharToMultiByte(CP_UTF8, 0, nk, -1, na, 96, 0, 0);
@@ -713,7 +694,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     SOCKET srv = socket(AF_INET, SOCK_STREAM, 0);
     int yes = 1; setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, (char *)&yes, sizeof yes);
     struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET; sa.sin_port = htons(PORT); sa.sin_addr.s_addr = htonl(INADDR_ANY);   /* reachable from other devices on the network */
+    sa.sin_family = AF_INET; sa.sin_port = htons(PORT); sa.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(srv, (struct sockaddr *)&sa, sizeof sa) || listen(srv, 16)) {
         MessageBoxW(NULL, L"Port 8787 is already in use. Is Frutiger Servers already running?", L"Frutiger Servers", MB_ICONWARNING);
         return 1;
@@ -733,3 +714,4 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     MSG msg; while (GetMessageW(&msg, NULL, 0, 0) > 0) { if (!IsDialogMessageW(g_win, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); } }
     return 0;
 }
+

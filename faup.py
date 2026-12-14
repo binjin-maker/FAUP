@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+
 """FAUP - Frutiger Astro Pusher
 
 Two channels:
@@ -48,9 +48,7 @@ ZIP_README = "\r\n".join([
     "   themselves from the Update tab.", "",
 ])
 
-
 def die(m): sys.exit("faup: " + m)
-
 
 def run(cmd, cwd=ROOT, capture=False):
     try:
@@ -61,32 +59,25 @@ def run(cmd, cwd=ROOT, capture=False):
         die(f"'{' '.join(cmd[:3])} ...' failed" + ((":\n" + r.stderr.decode(errors='replace').strip()) if capture else ""))
     return r.stdout if capture else b""
 
-
 def git(*a): return run(["git", *a], capture=True).decode().strip()
 
-
 def rel(p): return p.relative_to(ROOT).as_posix()
-
 
 def vtuple(v):
     m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", v or "")
     if not m: die(f"versions look like 1.14.8, not {v!r}")
     return tuple(int(x) for x in m.groups())
 
-
 def read_src():
     with open(C_FILE, encoding="utf-8", newline="") as f: return f.read()
-
 
 def src_repo():
     m = re.search(r'updRepo\[\d+\]\s*=\s*L"([^"]+)"', read_src())
     return m.group(1) if m else die("can't find updRepo in src")
 
-
 def src_version():
     m = re.search(r'#define APP_VERSION\s+"([^"]*)"', read_src())
     return m.group(1) if m else "?"
-
 
 def set_version(v):
     s = read_src()
@@ -95,18 +86,15 @@ def set_version(v):
     if a != 1 or b != 1: die("can't find APP_VERSION / APP_VERSION_W in src")
     with open(C_FILE, "w", encoding="utf-8", newline="") as f: f.write(s)
 
-
 def origin_repo():
     url = git("config", "--get", "remote.origin.url")
     m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
     return f"{m.group(1)}/{m.group(2)}" if m else die(f"origin ({url}) isn't a GitHub repo")
 
-
 def load_json(p):
     if not p.exists(): return {}
     try: return json.loads(p.read_text(encoding="utf-8"))
     except ValueError as e: die(f"{p.name} isn't valid JSON ({e})")
-
 
 def build(ch, out):
     if subprocess.run([sys.executable, "-m", "ziglang", "version"], capture_output=True).returncode:
@@ -119,12 +107,10 @@ def build(ch, out):
     if data[:2] != b"MZ": die("the build didn't produce a Windows EXE")
     return data
 
-
 def notes_with(v, bullets, old):
     entry = "\n".join([v] + ["- " + b.strip().lstrip("-* ").strip() for b in bullets if b.strip()])
     blocks = [entry] + [b for b in old.split("\n\n") if b.strip()]
     return "\n\n".join(blocks[:KEEP_NOTES])
-
 
 def publish(ch, v, bullets, push, allow_repo_change):
     c = CHANNELS[ch]
@@ -168,7 +154,7 @@ def publish(ch, v, bullets, push, allow_repo_change):
             "url": f"https://raw.githubusercontent.com/{repo}/{commit}/{rel(exe)}",
             "sha256": hashlib.sha256(data).hexdigest(),
             "notes": notes_with(v, bullets, cur.get("notes", ""))}
-    for k in CARRY:                       # recall + notice persist across releases
+    for k in CARRY:
         if cur.get(k):
             info[k] = cur[k]
     with open(jf, "w", encoding="utf-8", newline="\n") as f:
@@ -181,14 +167,12 @@ def publish(ch, v, bullets, push, allow_repo_change):
     print("  copies update on next launch or Check for updates" if push else
           "  NOT pushed - run: git push  (both commits)")
 
-
 def show(ref, path):
     for _ in range(2):
         r = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True)
         if r.returncode == 0: return r.stdout
         subprocess.run(["git", "fetch", "-q", "--depth", "1", "origin", ref], cwd=ROOT, capture_output=True)
     die(f"{path} isn't in commit {ref[:12]} - never pushed, or this clone can't fetch it")
-
 
 def check(ch):
     c = CHANNELS[ch]
@@ -212,17 +196,14 @@ def check(ch):
     if bad: die("problems:\n  - " + "\n  - ".join(bad))
     print("  ok: hash, EXE and version match")
 
-
 RECALL_KEYS = ("recallMax", "recallMode", "recallMsg", "recallEta", "recallFixed")
 CARRY = RECALL_KEYS + ("notice",)
-
 
 def _opt(a, name):
     for x in a:
         if x.startswith(name + "="):
             return x[len(name) + 1:]
     return None
-
 
 def edit_latest(mutate, commit_msg, push):
     jf = ROOT / "update" / "latest.json"
@@ -240,7 +221,6 @@ def edit_latest(mutate, commit_msg, push):
     run(["git", "commit", "-q", "-m", commit_msg])
     if push:
         run(["git", "push", "-q", "origin", "HEAD:main"])
-
 
 def recall(a, push):
     pos = [x for x in a if not x.startswith("--")]
@@ -272,7 +252,6 @@ def recall(a, push):
     edit_latest(mut, msg, push)
     print(f"done: {desc}. Copies see it within ~5 min (GitHub cache).")
 
-
 def notice(a, push):
     pos = [x for x in a if not x.startswith("--")]
     if "--clear" in a:
@@ -283,7 +262,6 @@ def notice(a, push):
         print("set the changelog notice - shown at the top of What's new on every copy")
     else:
         die('usage: faup.py notice "message to everyone"   |   faup.py notice --clear')
-
 
 def main(argv):
     flags = {a for a in argv if a.startswith("--")}
@@ -316,6 +294,6 @@ def main(argv):
     else:
         print(__doc__.strip())
 
-
 if __name__ == "__main__":
     main(sys.argv[1:])
+

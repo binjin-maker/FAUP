@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+
 """Frutiger Servers - activity monitor for the Frutiger series.
 
 Run:   python frutiger_servers.py
@@ -25,12 +25,11 @@ import urllib.parse
 
 HOST = os.environ.get("FS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("FS_PORT", "8787"))
-TOKEN = os.environ.get("FS_TOKEN", "")          # optional: require ?key=... to view
-ONLINE_SECS = 150                                # no beat for this long -> Offline
+TOKEN = os.environ.get("FS_TOKEN", "")
+ONLINE_SECS = 150
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frutiger_servers_data.json")
 LOCK = threading.Lock()
 APP_LABELS = {"astro": "Frutiger Astro", "beta": "Astro Beta"}
-
 
 def load():
     try:
@@ -38,12 +37,10 @@ def load():
     except Exception:
         return {"installs": {}}
 
-
 def save(d):
     tmp = DATA + ".tmp"
     json.dump(d, open(tmp, "w", encoding="utf-8"), indent=2)
     os.replace(tmp, DATA)
-
 
 def record_beat(q):
     iid = (q.get("id", [""])[0] or "").strip()[:32]
@@ -63,14 +60,12 @@ def record_beat(q):
         d["installs"][iid] = it
         save(d)
 
-
 def set_nick(iid, name):
     with LOCK:
         d = load()
         if iid in d["installs"]:
             d["installs"][iid]["nickname"] = name.strip()[:40]
             save(d)
-
 
 def ago(secs):
     s = int(secs)
@@ -82,10 +77,8 @@ def ago(secs):
         return f"{s // 3600}h ago"
     return f"{s // 86400}d ago"
 
-
 def esc(s):
     return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
-
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -123,7 +116,6 @@ document.querySelectorAll('.nick').forEach(i=>i.addEventListener('change',()=>{
 </script>
 </div></body></html>"""
 
-
 def render(key_q):
     d = load()
     installs = d["installs"]
@@ -152,7 +144,6 @@ def render(key_q):
     html = html.replace("%VERSIONS%", str(len(vers))).replace("%TABS%", "".join(tabs))
     html = html.replace("%KEYQ%", ("&key=" + key_q) if key_q else "")
     return html
-
 
 class H(http.server.BaseHTTPRequestHandler):
     def _auth(self, q):
@@ -189,13 +180,12 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-
 
 if __name__ == "__main__":
     print(f"frutiger-servers on http://{HOST}:{PORT}/  (data: {os.path.basename(DATA)})")
     if TOKEN:
         print(f"  dashboard requires ?key={TOKEN}")
     Server((HOST, PORT), H).serve_forever()
+

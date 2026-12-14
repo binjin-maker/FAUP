@@ -60,10 +60,10 @@ static WORD hkVal[HK_N] = { VK_F9, VK_F10, VK_F11, VK_F8, (WORD)('V' | ((HOTKEYF
 static HWND hMain, hFrame, hBtn[HK_N], hHk[HK_N];
 static HHOOK hkKb, hkMs;
 static Ev *ev; static int nev, cap;
-static int night;   /* night (dark) theme — driven by brk[BRK_NIGHT] */
-/* ---- fixed cosmetic defaults (formerly the Breakers panel) ---- */
+static int night;
+
 enum { BRK_NIGHT, BRK_TRAY, BRK_SPLASH, BRK_BUBBLES, BRK_CONFIRM, BRK_N };
-static int brk[BRK_N] = { 0, 0, 1, 1, 0 };   /* night off, tray off, splash/bubbles on, confirm off */
+static int brk[BRK_N] = { 0, 0, 1, 1, 0 };
 static volatile LONG recording, playing, typing, stopFlag;
 static volatile LONG goSkip, inBreak, paused, clicking;
 static double pausedTotal, pauseT0;
@@ -84,7 +84,7 @@ static int waitUntil(double target) {
     for (;;) {
         if (stopFlag) return 0;
         if (paused) { if (pauseT0 == 0) pauseT0 = nowMs(); Sleep(30); continue; }
-        if (pauseT0 != 0) { pausedTotal += nowMs() - pauseT0; pauseT0 = 0; }   /* don't rush to catch up after a pause */
+        if (pauseT0 != 0) { pausedTotal += nowMs() - pauseT0; pauseT0 = 0; }
         double r = (target + pausedTotal) - nowMs();
         if (r <= 0) return 1;
         Sleep(r > 16 ? 10 : (r > 2 ? 1 : 0));
@@ -159,8 +159,6 @@ static LRESULT CALLBACK MsProc(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(NULL, code, wp, lp);
 }
 
-/* ---------- input injection ---------- */
-
 static void sendKey(int vk, int scan, int ext, int up) {
     INPUT in = {0};
     in.type = INPUT_KEYBOARD;
@@ -188,8 +186,6 @@ static void sendChar(wchar_t ch) {
     SendInput(2, in, sizeof(INPUT));
 }
 
-/* Button press at the current cursor, with no move — avoids absolute-coordinate
-   jitter that nudges the cursor on every at-cursor auto-click. */
 static void mouseBtn(DWORD flag, int data) {
     INPUT in = {0};
     in.type = INPUT_MOUSE;
@@ -267,7 +263,7 @@ static DWORD WINAPI PlayThread(LPVOID unused) {
             if (playHuman && ev[i].delay > 0) {
                 double f = 1.0 + 0.22 * gauss(); if (f < 0.6) f = 0.6; if (f > 1.6) f = 1.6;
                 d *= f;
-                if (rnd() < 0.04) d += rrange(120, 500);   /* occasional human hesitation */
+                if (rnd() < 0.04) d += rrange(120, 500);
             }
             tgt += d;
             if (!waitUntil(t0 + tgt)) break;
@@ -279,8 +275,6 @@ static DWORD WINAPI PlayThread(LPVOID unused) {
     PostMessageW(hMain, WM_DONE, 0, 0);
     return 0;
 }
-
-/* ---------- Instruct / Humanizer ---------- */
 
 typedef struct {
     wchar_t *text; int mode, wpm, ms, delay, typos, typoSev;
@@ -324,10 +318,9 @@ static double hDelay(HState *s, wchar_t c, wchar_t prev) {
     double d = s->base * s->mul * (1 + 0.3 * gauss());
     if (c == prev) d *= 0.7;
     if (needsShift(c)) d += s->base * 0.4;
-    d += 3.5 * gauss() + rrange(-1.5, 1.5);   /* fine per-key twitch: a few literal ms of jitter */
+    d += 3.5 * gauss() + rrange(-1.5, 1.5);
     if (d < 18) d = 18;
-    /* keep the dips and peaks, but bleed the running drift back so the keystroke
-       rate converges on the target WPM instead of running fast forever */
+
     double dd = d - s->owe * 0.25;
     if (dd < 12) dd = 12;
     s->owe += dd - s->base;
@@ -354,8 +347,6 @@ static int lagLength(void) {
     return 9 + (int)(rnd() * 8);
 }
 
-/* Run the caret n steps with a pace that varies every time: a random top speed for
-   this run, ramping down from a deliberate first press like a held/spammed key. */
 static void caretRun(int vk, int n) {
     double iv = rrange(52, 115), floor = rrange(13, 36);
     for (int k = 0; k < n && !stopFlag; k++) {
@@ -386,7 +377,7 @@ static void misspell(const wchar_t *w, int wl, wchar_t *out) {
     else { for (int k = p; k < wl; k++) out[k] = out[k + 1]; }
     if (!wcscmp(out, w)) { out[p] = neighbor(w[p]); out[wl] = 0; }
 }
-/* Fumble a hard word: type a wrong spelling or two, delete back, then get it right. */
+
 static int struggleWord(TypeJob *j, HState *s, const wchar_t *word, int wl, int at) {
     double sev = j->typoSev / 100.0; if (sev < 0) sev = 0; if (sev > 1) sev = 1;
     int tries = 1 + (rnd() < 0.25 + 0.4 * sev ? 1 : 0);
@@ -415,11 +406,10 @@ static void humanType(TypeJob *j) {
     j->stopAt = j->start; j->stopExtra = 0;
 
     for (int i = j->start; i < len && !stopFlag; i++) {
-        if (i > 400 && s.base < base0 * 1.3) s.base *= 1.00004;   /* gentle fatigue: typing drifts slower over a long passage */
+        if (i > 400 && s.base < base0 * 1.3) s.base *= 1.00004;
         wchar_t c = j->text[i], prev = i ? j->text[i - 1] : 0;
         if (c == L'\r') continue;
 
-        /* word-level: hesitate on hard words, and sometimes fumble the spelling first */
         if (iswalpha(c) && i > safeUntil && (i == 0 || !iswalpha(j->text[i - 1]))) {
             int wl = wordSpan(j->text, i, len);
             if (wl >= 8 || (wl >= 4 && wordHard(j->text, i, wl) >= 11)) {
@@ -442,10 +432,10 @@ static void humanType(TypeJob *j) {
             HLJ(j, i);
             sendChar(wrong); extra = 1; j->stopExtra = extra;
 
-            if (rnd() < j->missRate) {                       /* miss it — the wrong letter just stays in */
+            if (rnd() < j->missRate) {
                 extra = 0; j->stopExtra = 0; j->stopAt = i + 1; safeUntil = i + 1;
                 double pm = hPause(&s, c); if (pm > 0 && !waitMs(pm)) break;
-                continue;                                    /* don't type c; the slip stands in for it */
+                continue;
             }
 
             int want = (int)(lagLength() * (0.35 + 1.8 * sev) + 0.5), sent = 0, crossed = 0;
@@ -460,28 +450,27 @@ static void humanType(TypeJob *j) {
                 HLJ(j, k); sendChar(nc); sent++; pc = nc; extra++; j->stopExtra = extra;
             }
             if (stopFlag) break;
-            if (!waitMs(rrange(200, 500) + 500 * sev + sent * 25)) break;   /* worse typo = longer to spot */
+            if (!waitMs(rrange(200, 500) + 500 * sev + sent * 25)) break;
 
             if (crossed && sent > 0) {
-                /* spotted it a word or more back: run the caret over to it, fix in place, run back */
+
                 extra = 0; j->stopExtra = 0;
-                caretRun(VK_LEFT, sent);                      /* travel over to the slip (pace varies each run) */
+                caretRun(VK_LEFT, sent);
                 if (stopFlag) break;
                 waitMs(rrange(60, 150));
-                sendChar(8);                                 /* delete the wrong letter (left of caret) */
+                sendChar(8);
                 waitMs(rrange(70, 150));
-                HLJ(j, i); sendChar(c);                      /* type the right one where it belongs */
+                HLJ(j, i); sendChar(c);
                 waitMs(rrange(60, 150));
-                caretRun(VK_RIGHT, sent);                     /* and back to where we were */
+                caretRun(VK_RIGHT, sent);
                 if (stopFlag) break;
                 if (!waitMs(rrange(120, 300))) break;
                 safeUntil = i + sent + 1; j->stopAt = i + sent + 1;
-                i += sent;                                   /* those letters are already correct — skip them */
+                i += sent;
                 double pr = hPause(&s, c); if (pr > 0 && !waitMs(pr)) break;
                 continue;
             }
 
-            /* caught within a word: backspace it all out and retype from the slip */
             for (int k = 0; k <= sent && !stopFlag; k++) {
                 HLJ(j, i + sent - k);
                 sendChar(8); extra--; j->stopExtra = extra;
@@ -497,7 +486,7 @@ static void humanType(TypeJob *j) {
         j->stopAt = i + 1;
         if (j->autoGo && i + 1 < len && ++sinceBreak >= j->chunk && (c == L' ' || c == L'\n')) {
             sinceBreak = 0;
-            j->chunk = (int)rrange(j->chunkMin, j->chunkMax);   /* fresh target so breaks aren't evenly spaced */
+            j->chunk = (int)rrange(j->chunkMin, j->chunkMax);
             double endT = nowMs() + rrange(j->brkMin, j->brkMax);
             InterlockedExchange(&goSkip, 0);
             PostMessageW(hMain, WM_GOBREAK, 1, 0);
@@ -553,8 +542,6 @@ static DWORD WINAPI TypeThread(LPVOID arg) {
     PostMessageW(hMain, WM_DONE, 0, 0);
     return 0;
 }
-
-/* ---------- file I/O ---------- */
 
 static void putUtf8Escaped(FILE *f, const wchar_t *w) {
     int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
@@ -636,8 +623,6 @@ static int fileDlg(wchar_t *buf, int save) {
     return save ? GetSaveFileNameW(&o) : GetOpenFileNameW(&o);
 }
 
-/* ---------- hotkeys ---------- */
-
 static void hkName(WORD hk, wchar_t *out, int n) {
     out[0] = 0;
     if (!hk) { wcscpy(out, L"none"); return; }
@@ -665,9 +650,9 @@ static UINT hkMods(WORD v) {
 static void unregisterAll(void) { for (int i = 0; i < HK_N; i++) UnregisterHotKey(hFrame, i + 1); UnregisterHotKey(hFrame, HK_N + 1); UnregisterHotKey(hFrame, HK_N + 2); UnregisterHotKey(hFrame, HK_N + 3); }
 static void registerAll(void) {
     for (int i = 0; i < HK_N; i++) if (hkVal[i]) RegisterHotKey(hFrame, i + 1, hkMods(hkVal[i]), LOBYTE(hkVal[i]));
-    RegisterHotKey(hFrame, HK_N + 1, MOD_NOREPEAT, VK_F7);   /* fixed Pause/Resume */
-    RegisterHotKey(hFrame, HK_N + 2, MOD_NOREPEAT, VK_F6);   /* fixed auto-clicker toggle */
-    RegisterHotKey(hFrame, HK_N + 3, MOD_NOREPEAT, VK_F12);  /* fixed Magic type toggle */
+    RegisterHotKey(hFrame, HK_N + 1, MOD_NOREPEAT, VK_F7);
+    RegisterHotKey(hFrame, HK_N + 2, MOD_NOREPEAT, VK_F6);
+    RegisterHotKey(hFrame, HK_N + 3, MOD_NOREPEAT, VK_F12);
 }
 
 static void applyHotkeys(int fromControls) {
@@ -688,16 +673,12 @@ static void applyHotkeys(int fromControls) {
         wchar_t v[16]; swprintf(v, 16, L"%u", hkVal[i]);
         WritePrivateProfileStringW(L"Hotkeys", HKKEY[i], v, iniPath);
     }
-    UnregisterHotKey(hFrame, HK_N + 1); RegisterHotKey(hFrame, HK_N + 1, MOD_NOREPEAT, VK_F7);   /* fixed Pause/Resume */
-    UnregisterHotKey(hFrame, HK_N + 2); RegisterHotKey(hFrame, HK_N + 2, MOD_NOREPEAT, VK_F6);   /* fixed auto-clicker toggle */
-    UnregisterHotKey(hFrame, HK_N + 3); RegisterHotKey(hFrame, HK_N + 3, MOD_NOREPEAT, VK_F12);  /* fixed Magic type toggle */
+    UnregisterHotKey(hFrame, HK_N + 1); RegisterHotKey(hFrame, HK_N + 1, MOD_NOREPEAT, VK_F7);
+    UnregisterHotKey(hFrame, HK_N + 2); RegisterHotKey(hFrame, HK_N + 2, MOD_NOREPEAT, VK_F6);
+    UnregisterHotKey(hFrame, HK_N + 3); RegisterHotKey(hFrame, HK_N + 3, MOD_NOREPEAT, VK_F12);
     if (bad[0]) status(L"Couldn't register %s— another app is using it. Pick a different combo.", bad);
     else if (fromControls) status(L"Hotkeys applied and saved.");
 }
-
-/* ---------- actions ---------- */
-
-/* ---------- Frutiger Aero renderer ---------- */
 
 typedef struct { int w, h; DWORD *px; HDC dc; HBITMAP bm, old; } Canvas;
 
@@ -827,10 +808,6 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
     disc(c, cx + r * 0.42, cy + r * 0.48, r * 0.1, 0xffffff, 0.45, r * 0.08);
 }
 
-
-
-/* ---------- updater ---------- */
-
 #define APP_VERSION   "2.0.9"
 #define APP_VERSION_W L"2.0.9"
 #ifdef ASTRO_BETA
@@ -839,10 +816,7 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 #else
 #define APP_NAME_W L"Frutiger Astro"
 #define UPD_JSON   L"latest.json"
-/* Every copy reports here by default (install id + version + heartbeat only).
-   To collect from copies on other machines, set this to your server's public
-   address and have Frutiger Servers listen on a public interface. The ini
-   [Servers] Url= still overrides this at runtime. */
+
 #define DEFAULT_SERVERS_URL L"http://127.0.0.1:8787/beat"
 #endif
 #define WM_UPDCHECKED  (WM_APP + 5)
@@ -1081,7 +1055,7 @@ static DWORD WINAPI InstallThread(LPVOID unused) {
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
     free(b);
     if (!ok) { DeleteFileW(newPath); updFail(L"Couldn't save the update. Move the app to a folder you can write to, like Documents."); return 0; }
-    /* pick a backup name that is free (or a stale one we can delete) */
+
     int chosen = 0;
     for (int slot = 0; slot < 64 && !chosen; slot++) {
         if (slot == 0) swprintf(oldPath, MAX_PATH + 16, L"%s.old", exePath);
@@ -1126,8 +1100,6 @@ static void restartUpdated(void) {
         status(L"Update installed — close and reopen FrutigerMacro to finish.");
     }
 }
-
-/* ---------- pages, layout, painting ---------- */
 
 enum { PG_MACRO, PG_CLICK, PG_INSTR, PG_WINLAN, PG_EDIT, PG_TEST, PG_UPDATE, PG_N, PG_GLOBAL = -1, PG_TYPING = -2 };
 static const wchar_t *TABNAME[PG_N] = { L"Macro", L"Clicker", L"Instruct", L"Winlan", L"Editor", L"Test", L"Update" };
@@ -1416,7 +1388,6 @@ static void macroInfo(wchar_t *out, int n) {
         nev, total / 1000.0, fn, keys, clicks, moves, wheels, types);
 }
 
-/* typing test state, used by paint */
 static int promptIdx, testDone, haveRes;
 static wchar_t testResult[1024];
 static const wchar_t *PROMPTS[] = {
@@ -1533,8 +1504,6 @@ static LRESULT CALLBACK BtnSub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR id
     else if (m == WM_LBUTTONDBLCLK) m = WM_LBUTTONDOWN;
     return DefSubclassProc(h, m, wp, lp);
 }
-
-/* ---------- actions ---------- */
 
 static int busy(void) { return recording || playing || typing || magicOn || clicking; }
 
@@ -1683,7 +1652,6 @@ static int resumeValid(const wchar_t *text) {
            (int)wcslen(resumeText) >= resumeIdx && !wcsncmp(text, resumeText, resumeIdx);
 }
 
-/* Load a .txt/.md file into the Instruct/Winlan text box (UTF-8 or UTF-16 LE). */
 static void loadTextFile(void) {
     if (busy()) { status(L"Stop typing before loading a file."); return; }
     wchar_t path[MAX_PATH]; path[0] = 0;
@@ -1757,8 +1725,6 @@ static void startType(void) {
     CloseHandle(CreateThread(NULL, 0, TypeThread, j, 0, NULL));
 }
 
-/* Type one char with humanizer timing and optional slips — but every slip is
-   corrected on the spot, never left in (the diff-fixer must land exactly right). */
 static int typeHumanChar(HState *hs, wchar_t ch, wchar_t *prevp, double typoP) {
     if (!waitMs(hDelay(hs, ch, *prevp))) return 0;
     if (typoP > 0 && iswalpha(ch) && rnd() < typoP) {
@@ -1773,10 +1739,8 @@ static int typeHumanChar(HState *hs, wchar_t ch, wchar_t *prevp, double typoP) {
     return 1;
 }
 
-/* ---------- diff-fixer: reconcile the target app's text to the box, humanly ---------- */
 typedef struct { wchar_t *want; int delay, navms, wpm, dedits, typos; double burstP, pauseP, typoP, brkMin, brkMax; } DiffJob;
 
-/* a review break: freeze, show GO + countdown, resume on GO or timeout */
 static void reviewBreak(double brkMin, double brkMax) {
     double endT = nowMs() + rrange(brkMin, brkMax);
     InterlockedExchange(&goSkip, 0);
@@ -1828,11 +1792,11 @@ static DWORD WINAPI DiffThread(LPVOID arg) {
         wchar_t *have = clipGet(1);
         clipSet(save); free(save);
         if (have) {
-            sendVk(VK_CONTROL, 0); sendVk(VK_HOME, 0); sendVk(VK_HOME, 1); sendVk(VK_CONTROL, 1);   /* cursor to start */
+            sendVk(VK_CONTROL, 0); sendVk(VK_HOME, 0); sendVk(VK_HOME, 1); sendVk(VK_CONTROL, 1);
             waitMs(90);
             status(L"Fixing differences…");
             HState hs = { 60000.0 / (j->wpm * 5.0), 1.0, j->burstP / 100.0, j->pauseP / 100.0, 0 };
-            double tp = j->typos ? j->typoP / 100.0 : 0;   /* slips, always self-corrected; never missed */
+            double tp = j->typos ? j->typoP / 100.0 : 0;
             const wchar_t *T = have, *D = j->want;
             int lt = (int)wcslen(T), ld = (int)wcslen(D);
             int p = 0; while (p < lt && p < ld && T[p] == D[p]) p++;
@@ -1900,7 +1864,7 @@ static void startDiffFix(void) {
     j->typos = tog[TG_TYPOS].on;
     j->typoP = getPct(ID_TYPOP, DEF_TYPO);
     j->dedits = (int)getDbl(ID_DEDITS, 40); if (j->dedits < 0) j->dedits = 0;
-    j->brkMin = 60000.0; j->brkMax = 300000.0;   /* review break: 1-5 min */
+    j->brkMin = 60000.0; j->brkMax = 300000.0;
     pausedTotal = 0; pauseT0 = 0; InterlockedExchange(&paused, 0);
     stopFlag = 0; typing = 1;
     status(L"Fix: switch to the target window…");
@@ -1917,14 +1881,11 @@ static void stopAll(void) {
     if (recording) stopRec();
 }
 
-/* ---------- auto-clicker ---------- */
 static int clkBtn, clkCount, clkAtCur, clkHuman, clkX, clkY;
 static double clkInterval;
 static HANDLE hClick;
 static HHOOK hClkHook;
 
-/* Stop the clicker, wait for its thread to finish the in-flight click, and
-   force every mouse button up so a killed-mid-click button can't stick down. */
 static void clickStopSync(void) {
     if (hClkHook) { UnhookWindowsHookEx(hClkHook); hClkHook = NULL; }
     if (!hClick && !clicking) return;
@@ -1934,8 +1895,6 @@ static void clickStopSync(void) {
     for (int i = 0; i < 3; i++) mouseBtn(up[i], 0);
 }
 
-/* Global emergency stop: a low-level keyboard hook that catches F8/F6 even when
-   the app isn't focused or a game swallows the registered hotkey. */
 static LRESULT CALLBACK ClkKbProc(int code, WPARAM wp, LPARAM lp) {
     if (code == HC_ACTION && (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)) {
         DWORD vk = ((KBDLLHOOKSTRUCT *)lp)->vkCode;
@@ -1950,7 +1909,7 @@ static DWORD WINAPI ClickThread(LPVOID arg) {
     int b = clkBtn < 0 || clkBtn > 2 ? 0 : clkBtn;
     long n = 0;
     while (clicking && !stopFlag) {
-        if (clkAtCur) {   /* click where the cursor already is, without moving it */
+        if (clkAtCur) {
             mouseBtn(dn[b], 0);
             mouseBtn(up[b], 0);
         } else {
@@ -2015,7 +1974,6 @@ static void restartType(void) {
 }
 
 #ifndef ASTRO_BETA
-/* ---------- activation + telemetry (production only) ---------- */
 
 static wchar_t installId[24], teleUrl[300];
 static void beat(const wchar_t *ev);
@@ -2028,7 +1986,6 @@ static void makeInstallId(void) {
 
 static wchar_t annText[600], annIdW[16];
 
-/* ---- find the Frutiger Server on the local network (zero-config) ---- */
 static wchar_t gDiscoUrl[200]; static DWORD gDiscoAt;
 static int discoverServer(wchar_t *out, int n) {
     SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -2053,7 +2010,7 @@ static int discoverServer(wchar_t *out, int n) {
     closesocket(s);
     return ok;
 }
-/* ini [Servers] Url wins (for internet/manual); else LAN discovery; else localhost */
+
 static void resolveServerUrl(wchar_t *out, int n) {
     wchar_t ini[200]; GetPrivateProfileStringW(L"Servers", L"Url", L"", ini, 200, iniPath);
     if (ini[0]) { wcsncpy(out, ini, n); out[n - 1] = 0; return; }
@@ -2065,8 +2022,6 @@ static void resolveServerUrl(wchar_t *out, int n) {
     }
     wcsncpy(out, gDiscoUrl, n); out[n - 1] = 0;
 }
-
-/* Redeem a one-time key against the server. 1 = accepted, 0 = denied (used/bad), -1 = couldn't reach server. */
 
 static DWORD WINAPI BeatThread(LPVOID arg) {
     wchar_t *u = arg;
@@ -2102,7 +2057,6 @@ static void beat(const wchar_t *ev) {
     CloseHandle(CreateThread(NULL, 0, BeatThread, u, 0, NULL));
 }
 
-/* Synchronous goodbye on exit so the copy flips to Offline immediately. */
 static void beatClose(void) {
     wchar_t url[300]; resolveServerUrl(url, 300);
     if (!url[0] || !installId[0]) return;
@@ -2194,8 +2148,6 @@ static void showAnnounce(void) {
     SetForegroundWindow(hAnn);
 }
 #endif
-
-/* ---------- Vista glass frame ---------- */
 
 #define FR 7
 #define TT 30
@@ -2297,7 +2249,6 @@ static void capInvalidate(void) {
 static int wasMin;
 static void showPage(int p);
 
-/* ---------- minimize to tray ---------- */
 static NOTIFYICONDATAW g_nid;
 static int g_tray;
 static int trayAdd(void) {
@@ -2310,7 +2261,7 @@ static int trayAdd(void) {
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(2));
     wcscpy(g_nid.szTip, APP_NAME_W);
-    if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) return 0;   /* no tray -> caller keeps the normal taskbar button */
+    if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) return 0;
     g_tray = 1;
     return 1;
 }
@@ -2319,7 +2270,7 @@ static void trayRestore(void) { trayRemove(); ShowWindow(hFrame, SW_SHOW); ShowW
 
 static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
-    case WM_HOTKEY: return SendMessageW(hMain, WM_HOTKEY, wp, lp);   /* hotkeys live on the top-level window so they fire while hidden */
+    case WM_HOTKEY: return SendMessageW(hMain, WM_HOTKEY, wp, lp);
     case WM_NCHITTEST: {
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         ScreenToClient(h, &p);
@@ -2438,9 +2389,6 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(h, m, wp, lp);
 }
-
-
-/* ---------- typing test ---------- */
 
 typedef struct { double t; wchar_t c; } KeyRec;
 static KeyRec *kr; static int nkr, kcap;
@@ -2562,8 +2510,6 @@ static LRESULT CALLBACK TestEditSub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_P
     }
     return DefSubclassProc(h, m, wp, lp);
 }
-
-/* ---------- macro editor ---------- */
 
 static const wchar_t *EVDESC[EV_COUNT] = {
     L"KD – key down", L"KU – key up", L"MV – mouse move", L"LD – left down", L"LU – left up",
@@ -2788,8 +2734,6 @@ static LRESULT listNotify(NMHDR *nh) {
     return 0;
 }
 
-/* ---------- presets ---------- */
-
 static void presetsReload(const wchar_t *select) {
     HWND cb = GetDlgItem(hMain, ID_PRESET);
     SendMessageW(cb, CB_RESETCONTENT, 0, 0);
@@ -2846,8 +2790,6 @@ static void presetCmd(int id) {
     }
 }
 
-/* ---------- clipboard typing ---------- */
-
 static void startClipType(void) {
     if (busy()) return;
     wchar_t *text = NULL;
@@ -2879,9 +2821,6 @@ static void startClipType(void) {
     stopFlag = 0; typing = 1;
     CloseHandle(CreateThread(NULL, 0, TypeThread, j, 0, NULL));
 }
-
-
-/* ---------- disable keyboard ---------- */
 
 #define WM_KBTOGGLE (WM_APP + 8)
 #define WM_MAGIC (WM_APP + 9)
@@ -2967,7 +2906,7 @@ static void magicStart(void) {
 static void magicKey(int back) {
     if (!magicOn) return;
     if (back) {
-        if (magicFixLeft > 0) {                 /* clearing a slip we locked on */
+        if (magicFixLeft > 0) {
             sendChar(8); magicFixLeft--;
             if (magicFixLeft > 0) status(L"✶ Keep backspacing — %d to clear", magicFixLeft);
             else status(L"✶ Cleared — keep typing");
@@ -2976,18 +2915,18 @@ static void magicKey(int back) {
         if (magicIdx > 0) { sendChar(8); magicIdx--; highlight(magicIdx); }
         return;
     }
-    if (magicFixLeft > 0) return;               /* locked: only backspace does anything */
+    if (magicFixLeft > 0) return;
     if (magicIdx >= magicLen) { magicStop(1); return; }
     wchar_t c = magicText[magicIdx];
     if (magicTypoP > 0 && iswalpha(c) && rnd() < magicTypoP) {
         sendChar(neighbor(c));
-        if (rnd() < magicMiss) {                /* missed slip: wrong letter stands in for the char */
+        if (rnd() < magicMiss) {
             magicIdx++;
             if (magicIdx >= magicLen) { magicStop(1); return; }
             highlight(magicIdx);
             status(L"✨ Magic Type — %d of %d (missed a typo)", magicIdx, magicLen);
         } else {
-            magicFixLeft = 1;                   /* lock forward typing until it's backspaced out */
+            magicFixLeft = 1;
             status(L"✶ Typo — backspace to clear it, then keep going");
         }
         return;
@@ -3012,8 +2951,6 @@ static void toggleKb(void) {
     status(kbBlocked ? L"Keyboard disabled — letters, numbers & symbols are blocked (FrutigerMacro can still type). Ctrl+Shift+~ turns it back on."
                      : L"Keyboard enabled again.");
 }
-
-/* ---------- controls & pages ---------- */
 
 typedef struct { HWND h; int page, x, y, w, hh; } Ctl;
 static Ctl ctls[96]; static int nctl;
@@ -3049,7 +2986,7 @@ static void showPage(int p) {
     hoverBtn = NULL;
     for (int i = 0; i < nctl; i++) ShowWindow(ctls[i].h, onPage(ctls[i].page, p) ? SW_SHOWNA : SW_HIDE);
     ShowWindow(GetDlgItem(hMain, ID_GO), (inBreak && (p == PG_WINLAN || p == PG_INSTR)) ? SW_SHOW : SW_HIDE);
-    if (p == PG_INSTR && inBreak) ShowWindow(GetDlgItem(hMain, ID_MAGIC), SW_HIDE);   /* GO takes the Magic slot during a review break */
+    if (p == PG_INSTR && inBreak) ShowWindow(GetDlgItem(hMain, ID_MAGIC), SW_HIDE);
     InvalidateRect(hMain, NULL, FALSE);
     if (p == PG_TEST) SetFocus(GetDlgItem(hMain, ID_TEDIT));
     else if (p == PG_INSTR || p == PG_WINLAN) SetFocus(GetDlgItem(hMain, ID_TEXT));
@@ -3070,7 +3007,6 @@ static void buildUI(void) {
     NUM(L"1", 112, 112, 42, ID_REPEAT);
     NUM(L"1.0", 212, 112, 42, ID_SPEED);
 
-    /* shared by Instruct + Winlan: the text box and the Type/Stop/Restart/Clear row */
     buildPage = PG_TYPING;
     HWND te = mk(WS_EX_CLIENTEDGE, MSFTEDIT_CLASS, L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
                  20, 70, 460, 110, ID_TEXT);
@@ -3080,7 +3016,6 @@ static void buildUI(void) {
     resetTextFormat(te);
     SetWindowSubclass(te, RichSub, 2, 0);
 
-    /* Instruct: fixed-rate typing + Magic */
     buildPage = PG_INSTR;
     NUM(L"100", 62, 248, 44, ID_WPM);
     NUM(L"50", 174, 248, 44, ID_MS);
@@ -3090,7 +3025,6 @@ static void buildUI(void) {
     NUM(L"40", 232, 283, 28, ID_DEDITS);
     BTN(L"Fix target", 266, 282, 152, 28, ID_DIFFFIX);
 
-    /* Winlan: the humanizer — presets + typo/burst/pause */
     buildPage = PG_WINLAN;
     mk(0, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL | CBS_SORT, 66, 188, 170, 200, ID_PRESET);
     BTN(L"Save preset", 240, 186, 88, 26, ID_PSAVE);
@@ -3117,7 +3051,6 @@ static void buildUI(void) {
     BTN(L"Magic (F12)", 342, 314, 78, 30, ID_MAGIC);
     SendMessageW(te, EM_SETEVENTMASK, 0, ENM_CHANGE);
 
-    /* Clicker: the auto-clicker */
     buildPage = PG_CLICK;
     NUM(L"10", 98, 90, 48, ID_CPS);
     HWND cb = mk(0, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, 214, 90, 96, 220, ID_CBTN);
@@ -3284,7 +3217,6 @@ static void clickToggle(int mx, int my) {
     }
 }
 
-/* ---------- recall shade ---------- */
 static LRESULT CALLBACK ShadeProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_PAINT) {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT rc; GetClientRect(h, &rc);
@@ -3327,7 +3259,6 @@ static void applyRecall(void) {
         showPage(curPage);
     }
 }
-
 
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
@@ -3439,7 +3370,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         switch ((int)wp - 1) {
         case HK_REC: recording ? stopRec() : startRec(); break;
         case HK_PLAY:
-            if (curPage == PG_CLICK) { if (clicking) clickStopSync(); else startClick(); }   /* on (or minimized from) the Clicker tab, F10 runs the auto-clicker */
+            if (curPage == PG_CLICK) { if (clicking) clickStopSync(); else startClick(); }
             else playing ? (void)(stopFlag = 1) : startPlay();
             break;
         case HK_TYPE: typing ? (void)(stopFlag = 1) : startType(); break;
@@ -3500,8 +3431,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(h, m, wp, lp);
 }
-
-/* ---------- splash ---------- */
 
 #define SPL_W 420
 #define SPL_H 270
@@ -3702,7 +3631,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     presetsSeed();
     presetsReload(L"Me");
     loadSettings();
-    applyTextTheme(); renderPages();   /* re-theme once night is known */
+    applyTextTheme(); renderPages();
     applyHotkeys(0);
     newPrompt(0);
     showPage(PG_MACRO);
@@ -3713,8 +3642,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     if (tog[TG_UCHECK].on) startCheck(); else { updState = US_IDLE; updSync(); }
 #ifndef ASTRO_BETA
     beat(L"launch");
-    SetTimer(hFrame, 9, 10000, NULL);   /* heartbeat: online/working every 10s */
-    SetTimer(hFrame, 10, 1000, NULL);   /* watch busy-state; beat the instant it flips */
+    SetTimer(hFrame, 9, 10000, NULL);
+    SetTimer(hFrame, 10, 1000, NULL);
 #endif
     if (brk[BRK_SPLASH]) runSplash(hi);
     ShowWindow(hFrame, show);
@@ -3726,3 +3655,4 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     timeEndPeriod(1);
     return 0;
 }
+
