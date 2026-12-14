@@ -808,8 +808,8 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
     disc(c, cx + r * 0.42, cy + r * 0.48, r * 0.1, 0xffffff, 0.45, r * 0.08);
 }
 
-#define APP_VERSION   "2.0.9"
-#define APP_VERSION_W L"2.0.9"
+#define APP_VERSION   "2.0.10"
+#define APP_VERSION_W L"2.0.10"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
@@ -1792,8 +1792,9 @@ static DWORD WINAPI DiffThread(LPVOID arg) {
         wchar_t *have = clipGet(1);
         clipSet(save); free(save);
         if (have) {
+            sendVk(VK_LEFT, 0); sendVk(VK_LEFT, 1); waitMs(60);
             sendVk(VK_CONTROL, 0); sendVk(VK_HOME, 0); sendVk(VK_HOME, 1); sendVk(VK_CONTROL, 1);
-            waitMs(90);
+            waitMs(120);
             status(L"Fixing differences…");
             HState hs = { 60000.0 / (j->wpm * 5.0), 1.0, j->burstP / 100.0, j->pauseP / 100.0, 0 };
             double tp = j->typos ? j->typoP / 100.0 : 0;
