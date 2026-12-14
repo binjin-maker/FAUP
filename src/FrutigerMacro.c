@@ -831,15 +831,14 @@ static void bubble(Canvas *c, double cx, double cy, double r) {
 
 /* ---------- updater ---------- */
 
-#define APP_VERSION   "2.0.8"
-#define APP_VERSION_W L"2.0.8"
+#define APP_VERSION   "2.0.9"
+#define APP_VERSION_W L"2.0.9"
 #ifdef ASTRO_BETA
 #define APP_NAME_W L"Astro Beta"
 #define UPD_JSON   L"beta.json"
 #else
 #define APP_NAME_W L"Frutiger Astro"
 #define UPD_JSON   L"latest.json"
-#define APP_CODE_HASH L"6093c0f3f026afdae8fdaa5bd55b308eda94acbb9450971dd03824ee3a372106"
 /* Every copy reports here by default (install id + version + heartbeat only).
    To collect from copies on other machines, set this to your server's public
    address and have Frutiger Servers listen on a public interface. The ini
@@ -2020,131 +2019,11 @@ static void restartType(void) {
 
 static wchar_t installId[24], teleUrl[300];
 static void beat(const wchar_t *ev);
-static HWND hAct, hActEdit;
-static Canvas actBg;
-static int actResult, actTries, actNet;
-static int activateKey(const wchar_t *entry);   /* server-validated one-time key; 1 ok, 0 denied, -1 unreachable */
-
-static void selfDestruct(void) {
-    /* removes ONLY this exe (and its own temp helper), nothing else */
-    wchar_t shortExe[MAX_PATH], tmp[MAX_PATH], bat[MAX_PATH];
-    if (!GetShortPathNameW(exePath, shortExe, MAX_PATH)) wcscpy(shortExe, exePath);
-    if (!GetTempPathW(MAX_PATH, tmp)) return;
-    swprintf(bat, MAX_PATH, L"%sfa_uninstall_%lu.bat", tmp, (unsigned long)GetCurrentProcessId());
-    char exeA[MAX_PATH];
-    WideCharToMultiByte(CP_ACP, 0, shortExe, -1, exeA, MAX_PATH, NULL, NULL);
-    char buf[MAX_PATH * 2 + 256];
-    int n = snprintf(buf, sizeof buf,
-        "@echo off\r\n:loop\r\ndel /f /q \"%s\"\r\n"
-        "if exist \"%s\" ping -n 2 127.0.0.1 >nul\r\n"
-        "if exist \"%s\" goto loop\r\ndel /f /q \"%%~f0\"\r\n", exeA, exeA, exeA);
-    HANDLE hf = CreateFileW(bat, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hf == INVALID_HANDLE_VALUE) return;
-    DWORD wr; WriteFile(hf, buf, (DWORD)n, &wr, NULL); CloseHandle(hf);
-    wchar_t cmd[MAX_PATH + 32];
-    swprintf(cmd, MAX_PATH + 32, L"cmd /c \"%s\"", bat);
-    STARTUPINFOW si = { sizeof si }; si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi;
-    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    }
-}
-
-static int codeOk(const wchar_t *entry) {
-    char u8[64]; int n = WideCharToMultiByte(CP_UTF8, 0, entry, -1, u8, sizeof u8, NULL, NULL);
-    if (n <= 1) return 0;
-    wchar_t hex[80] = L"";
-    if (!sha256Hex(u8, (size_t)(n - 1), hex)) return 0;
-    return _wcsicmp(hex, APP_CODE_HASH) == 0;
-}
 
 static void makeInstallId(void) {
     unsigned long long a = ((unsigned long long)GetTickCount64() << 20) ^ ((unsigned long long)GetCurrentProcessId() << 4);
     LARGE_INTEGER q; QueryPerformanceCounter(&q); a ^= (unsigned long long)q.QuadPart;
     swprintf(installId, 24, L"%016llx", a);
-}
-
-static LRESULT CALLBACK ActProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    switch (m) {
-    case WM_PAINT: {
-        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
-        BitBlt(dc, 0, 0, actBg.w, actBg.h, actBg.dc, 0, 0, SRCCOPY);
-        if (actNet) {
-            SetBkMode(dc, TRANSPARENT); SelectObject(dc, hFont); SetTextColor(dc, RGB(196, 120, 0));
-            RECT r = { S(20), S(164), actBg.w - S(20), S(196) };
-            DrawTextW(dc, L"Can't reach the activation server — check your connection and try again.", -1, &r, DT_CENTER | DT_WORDBREAK);
-        } else if (actTries < 3) {
-            wchar_t t[64]; swprintf(t, 64, L"Incorrect key — %d attempt%s left", actTries, actTries == 1 ? L"" : L"s");
-            SetBkMode(dc, TRANSPARENT); SelectObject(dc, hFont); SetTextColor(dc, RGB(200, 40, 30));
-            RECT r = { 0, S(170), actBg.w, S(190) }; DrawTextW(dc, t, -1, &r, DT_CENTER | DT_SINGLELINE);
-        }
-        EndPaint(h, &ps);
-    } return 0;
-    case WM_CTLCOLOREDIT:
-        SetBkColor((HDC)wp, RGB(255, 255, 255)); SetTextColor((HDC)wp, RGB(14, 52, 92));
-        return (LRESULT)GetStockObject(WHITE_BRUSH);
-    case WM_COMMAND:
-        if (LOWORD(wp) == 1) {
-            wchar_t e[64]; GetWindowTextW(hActEdit, e, 64);
-            int res = codeOk(e) ? 1 : activateKey(e);   /* owner master code works offline; keys go to the server */
-            if (res == 1) {
-                if (!installId[0]) makeInstallId();
-                WritePrivateProfileStringW(L"Activation", L"Id", installId, iniPath);
-                WritePrivateProfileStringW(L"Activation", L"Key", e, iniPath);
-                WritePrivateProfileStringW(L"Activation", L"Done", L"1", iniPath);
-                beat(L"activate");
-                actResult = 1; DestroyWindow(h);
-            } else if (res == -1) {
-                actNet = 1; SetWindowTextW(hActEdit, L"");
-                InvalidateRect(h, NULL, FALSE); SetFocus(hActEdit);
-            } else {
-                actNet = 0; actTries--;
-                SetWindowTextW(hActEdit, L"");
-                if (actTries <= 0) { selfDestruct(); actResult = -1; DestroyWindow(h); }
-                else { InvalidateRect(h, NULL, FALSE); SetFocus(hActEdit); }
-            }
-            return 0;
-        }
-        break;
-    case WM_CLOSE: actResult = -2; DestroyWindow(h); return 0;
-    }
-    return DefWindowProcW(h, m, wp, lp);
-}
-
-static int runActivation(HINSTANCE hi) {
-    int cw = S(380), ch = S(250);
-    actBg = mkCanvas(cw, ch);
-    renderSky(&actBg);
-    glassPanel(&actBg, 10, 10, 360, 230);
-    HDC dc = actBg.dc; SetBkMode(dc, TRANSPARENT);
-    textAt(dc, hHead, APP_NAME_W, 0, 28, 380, 30, RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE);
-    textAt(dc, hFont, L"Enter your activation key.", 0, 66, 380, 20, NAVY, DT_CENTER | DT_SINGLELINE);
-    textAt(dc, hSmall, L"Each key works once. Three wrong keys removes this copy. It only ever reports its version — never your files or anything you type.",
-           30, 192, 320, 44, HINT, DT_CENTER | DT_WORDBREAK);
-    WNDCLASSW ac = {0};
-    ac.lpfnWndProc = ActProc; ac.hInstance = hi; ac.lpszClassName = L"DoogActivate";
-    ac.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(2));
-    ac.hCursor = LoadCursor(NULL, IDC_ARROW); ac.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    RegisterClassW(&ac);
-    RECT rc = { 0, 0, cw, ch }; AdjustWindowRect(&rc, WS_CAPTION | WS_SYSMENU, FALSE);
-    int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
-    RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    hAct = CreateWindowExW(WS_EX_TOPMOST, L"DoogActivate", APP_NAME_W, WS_POPUP | WS_CAPTION | WS_SYSMENU,
-                           wa.left + (wa.right - wa.left - ww) / 2, wa.top + (wa.bottom - wa.top - wh) / 2, ww, wh, NULL, NULL, hi, NULL);
-    hActEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_CENTER | ES_PASSWORD,
-                              S(100), S(98), S(180), S(26), hAct, (HMENU)2, hi, NULL);
-    SendMessageW(hActEdit, WM_SETFONT, (WPARAM)hFont, TRUE);
-    HWND b = CreateWindowExW(0, L"BUTTON", L"Activate", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                             S(150), S(134), S(80), S(30), hAct, (HMENU)1, hi, NULL);
-    SendMessageW(b, WM_SETFONT, (WPARAM)hFont, TRUE);
-    actTries = 3; actResult = 0;
-    ShowWindow(hAct, SW_SHOW); SetForegroundWindow(hAct); SetFocus(hActEdit);
-    MSG msg;
-    while (actResult == 0 && GetMessageW(&msg, NULL, 0, 0) > 0) {
-        if (!IsDialogMessageW(hAct, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
-    }
-    freeCanvas(&actBg);
-    return actResult;
 }
 
 static wchar_t annText[600], annIdW[16];
@@ -2188,37 +2067,6 @@ static void resolveServerUrl(wchar_t *out, int n) {
 }
 
 /* Redeem a one-time key against the server. 1 = accepted, 0 = denied (used/bad), -1 = couldn't reach server. */
-static int activateKey(const wchar_t *entry) {
-    if (!installId[0]) makeInstallId();
-    wchar_t base[300]; resolveServerUrl(base, 300);
-    if (!base[0]) return -1;
-    wchar_t url[400]; wcsncpy(url, base, 400); url[399] = 0;
-    wchar_t *qm = wcschr(url, L'?'); if (qm) *qm = 0;              /* drop /beat's query if any */
-    wchar_t *sl = wcsrchr(url, L'/');
-    if (sl && sl > url + 7) wcscpy(sl, L"/activate"); else wcscat(url, L"/activate");
-    wchar_t key[48]; int ki = 0;                                  /* trim spaces, uppercase */
-    for (const wchar_t *p = entry; *p && ki < 46; p++) if (*p != L' ') key[ki++] = towupper(*p);
-    key[ki] = 0;
-    wchar_t full[520]; swprintf(full, 520, L"%s?key=%s&id=%s", url, key, installId);
-    HINTERNET in = InternetOpenW(L"FrutigerAstro/" APP_VERSION_W, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
-    if (!in) return -1;
-    DWORD tmo = 6000;   /* fail fast instead of freezing the dialog on a bad network */
-    InternetSetOptionW(in, INTERNET_OPTION_CONNECT_TIMEOUT, &tmo, sizeof tmo);
-    InternetSetOptionW(in, INTERNET_OPTION_RECEIVE_TIMEOUT, &tmo, sizeof tmo);
-    InternetSetOptionW(in, INTERNET_OPTION_SEND_TIMEOUT, &tmo, sizeof tmo);
-    int res = -1;
-    HINTERNET h = InternetOpenUrlW(in, full, NULL, 0, INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_RELOAD, 0);
-    if (h) {
-        char body[64]; DWORD len = 0, got;
-        while (len < sizeof body - 1 && InternetReadFile(h, body + len, (DWORD)(sizeof body - 1 - len), &got) && got) len += got;
-        body[len] = 0;
-        if (len >= 2 && !strncmp(body, "OK", 2)) res = 1;
-        else if (len > 0) res = 0;        /* USED / BAD */
-        InternetCloseHandle(h);
-    }
-    InternetCloseHandle(in);
-    return res;
-}
 
 static DWORD WINAPI BeatThread(LPVOID arg) {
     wchar_t *u = arg;
@@ -3816,10 +3664,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     makeFonts();
     for (int i = 0; i < HK_N; i++) hkVal[i] = (WORD)GetPrivateProfileIntW(L"Hotkeys", HKKEY[i], hkVal[i], iniPath);
 #ifndef ASTRO_BETA
-    if (!(GetPrivateProfileIntW(L"Activation", L"Done", 0, iniPath) == 1)) {
-        if (runActivation(hi) != 1) return 0;
-    }
     GetPrivateProfileStringW(L"Activation", L"Id", L"", installId, 24, iniPath);
+    if (!installId[0]) { makeInstallId(); WritePrivateProfileStringW(L"Activation", L"Id", installId, iniPath); }
 #endif
 
     WNDCLASSW wc = {0};
